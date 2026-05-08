@@ -21,6 +21,35 @@ Mike's system assistant and tabular review workflows are maintained in the
 [`Open-Legal-Products/mike-workflows`](https://github.com/Open-Legal-Products/mike-workflows)
 repository.
 
+## Docker and Local Supabase
+
+For a fully local development stack, install Docker Desktop and the
+[Supabase CLI](https://supabase.com/docs/guides/cli), then run:
+
+```bash
+supabase start
+cp backend/.env.example backend/.env
+cp frontend/.env.local.example frontend/.env.local
+docker compose up -d
+```
+
+Set the copied environment files to the values printed by `supabase status`.
+The backend container reaches Supabase at `http://host.docker.internal:54321`;
+the browser uses `http://localhost:54321`. The app is available at
+`http://localhost:4000` and its API at `http://localhost:4001`.
+
+After the local stack is ready, create the private `mike` storage bucket:
+
+```bash
+docker exec supabase_db_mike psql -U postgres -d postgres -c \
+  "insert into storage.buckets (id, name, public) values ('mike','mike',false) on conflict (id) do nothing;"
+```
+
+Use `docker compose logs -f` to follow the app logs and `supabase db reset` to
+reset the local database. The Supabase migration directory bootstraps the local
+database; apply the dated backend migrations described below when upgrading an
+existing instance.
+
 ## Prerequisites
 
 - Node.js 20 or newer
