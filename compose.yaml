@@ -12,7 +12,6 @@ services:
       SUPABASE_URL: http://truenas.home:8001
       SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:?set SUPABASE_SECRET_KEY}
       R2_ENDPOINT_URL: http://truenas.home:8001/storage/v1/s3
-      R2_REGION: stub
       R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:?set R2_ACCESS_KEY_ID}
       R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:?set R2_SECRET_ACCESS_KEY}
       R2_BUCKET_NAME: mike
