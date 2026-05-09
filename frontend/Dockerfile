@@ -1,15 +1,41 @@
-FROM node:22-bookworm-slim
+FROM node:22-bookworm-slim AS deps
 
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm install --legacy-peer-deps
+RUN npm ci --legacy-peer-deps
+
+FROM deps AS build
+
+ARG NEXT_PUBLIC_SUPABASE_URL=http://truenas.home:8001
+ARG NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY=
+ARG NEXT_PUBLIC_API_BASE_URL=http://truenas.home:4001
+
+ENV NEXT_TELEMETRY_DISABLED=1 \
+    NEXT_PUBLIC_SUPABASE_URL=${NEXT_PUBLIC_SUPABASE_URL} \
+    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY=${NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY} \
+    NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL}
 
 COPY . .
+RUN npm run build
+
+FROM node:22-bookworm-slim AS runner
+
+WORKDIR /app
+
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    HOSTNAME=0.0.0.0 \
+    PORT=3000
+
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --legacy-peer-deps \
+    && npm cache clean --force
+
+COPY --from=build /app/.next ./.next
+COPY --from=build /app/public ./public
+COPY --from=build /app/next.config.ts ./next.config.ts
 
 EXPOSE 3000
 
-ENV HOSTNAME=0.0.0.0
-ENV PORT=3000
-
-CMD ["npm", "run", "dev", "--", "-H", "0.0.0.0", "-p", "3000"]
+CMD ["npm", "run", "start"]

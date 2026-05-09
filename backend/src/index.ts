@@ -1,5 +1,5 @@
 import "dotenv/config";
-import express from "express";
+import express, { NextFunction, Request, Response } from "express";
 import cors from "cors";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
@@ -11,6 +11,9 @@ import { tabularRouter } from "./routes/tabular";
 import { workflowsRouter } from "./routes/workflows";
 import { userRouter } from "./routes/user";
 import { downloadsRouter } from "./routes/downloads";
+import { installExpressAsyncErrors } from "./lib/expressAsyncErrors";
+
+installExpressAsyncErrors();
 
 const app = express();
 const PORT = process.env.PORT ?? 3001;
@@ -120,6 +123,12 @@ app.use("/users", userRouter);
 app.use("/download", downloadsRouter);
 
 app.get("/health", (_req, res) => res.json({ ok: true }));
+
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  console.error("[request] unhandled error:", err);
+  if (res.headersSent) return;
+  res.status(500).json({ detail: "Internal server error" });
+});
 
 app.listen(PORT, () => {
   console.log(`Mike backend running on port ${PORT}`);
