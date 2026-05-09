@@ -1,3 +1,5 @@
+# syntax=docker/dockerfile:1.7
+
 FROM node:22-bookworm-slim AS deps
 
 WORKDIR /app
@@ -17,7 +19,11 @@ ENV NEXT_TELEMETRY_DISABLED=1 \
     NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL}
 
 COPY . .
-RUN npm run build
+RUN test -n "$NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY" \
+    || (echo "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY is required at frontend build time. Set Gitea secret SUPABASE_PUBLISHABLE_KEY." >&2; exit 1)
+RUN --mount=type=secret,id=supabase_secret_key \
+    export SUPABASE_SECRET_KEY="$(cat /run/secrets/supabase_secret_key 2>/dev/null || true)" \
+    && npm run build
 
 FROM node:22-bookworm-slim AS runner
 

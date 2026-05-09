@@ -55,3 +55,5 @@ jobs:
             NEXT_PUBLIC_SUPABASE_URL=http://truenas.home:8001
             NEXT_PUBLIC_API_BASE_URL=http://truenas.home:4001
             NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY=${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+          secrets: |
+            supabase_secret_key=${{ secrets.SUPABASE_SECRET_KEY }}
