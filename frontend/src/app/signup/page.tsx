@@ -5,8 +5,6 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { Button } from "@/components/ui/button";
 import { KairosVistaLogo } from "@/components/kairosvista-logo";
-import Link from "next/link";
-import { SiteLogo } from "@/components/site-logo";
 import { useAuth } from "@/contexts/AuthContext";
 
 export default function SignupPage() {
@@ -44,65 +42,47 @@ export default function SignupPage() {
     };
 
     return (
-        <div className="min-h-dvh bg-white flex items-start justify-center px-6 pt-32 md:pt-40 pb-10 relative">
-            <div className="absolute top-4 md:top-8 left-1/2 -translate-x-1/2 flex flex-col items-center gap-3">
-                <SiteLogo size="md" className="md:text-4xl" asLink />
-                <KairosVistaLogo />
-            </div>
-            <div className="w-full max-w-md">
-                <div className="bg-white border border-gray-200 rounded-2xl p-8 mb-4">
-                    <div className="flex justify-between items-center mb-6">
-                        <h2 className="text-left text-2xl font-serif">
-                            Access Mike
-                        </h2>
-                        <Link
-                            href="/login"
-                            className="text-xs font-medium text-gray-500 hover:text-gray-900"
-                        >
-                            Log in
-                        </Link>
-                    </div>
-
-                    <Button
-                        type="button"
-                        disabled={loading}
-                        onClick={handleGoogleSignup}
-                        className="w-full bg-black hover:bg-gray-900 text-white"
-                    >
-                        {loading ? "Redirecting..." : "Continue with Google"}
-                    </Button>
-
-                    {error && (
-                        <div className="mt-4 text-red-600 text-sm bg-red-50 p-3 rounded">
-                            {error}
-                        </div>
-                    )}
-
-                    <div className="mt-4 text-center text-xs text-gray-500">
-                        By continuing, you agree to our{" "}
-                        <Link
-                            href="https://mikeoss.com/terms"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-blue-600 hover:underline"
-                        >
-                            Terms of Use
-                        </Link>{" "}
-                        and{" "}
-                        <Link
-                            href="https://mikeoss.com/privacy"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-blue-600 hover:underline"
-                        >
-                            Privacy Policy
-                        </Link>
-                    </div>
+        <div className="flex min-h-dvh flex-col bg-slate-50 text-slate-900">
+            <header className="border-b border-slate-800/60 bg-[#0b1123] text-white">
+                <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between px-4 sm:px-6">
+                    <KairosVistaLogo className="text-white" />
                 </div>
-                <p className="text-center text-xs text-gray-500 leading-relaxed px-2">
-                    KairosVista authorized personnel only.
-                </p>
-            </div>
+            </header>
+
+            <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 py-10 sm:px-6">
+                <div className="flex min-h-[60vh] flex-col items-center justify-center gap-6 rounded-xl border border-neutral-800 bg-neutral-950 p-6 text-neutral-50">
+                    <div className="w-full max-w-sm rounded-xl border border-neutral-800 bg-neutral-900 p-8 text-center shadow-lg shadow-black/40">
+                        <p className="text-sm font-medium uppercase tracking-[0.16em] text-neutral-400">
+                            Mike
+                        </p>
+                        <h1 className="mt-3 text-2xl font-semibold">
+                            Sign in to continue
+                        </h1>
+                        <p className="mt-2 text-sm text-neutral-300">
+                            Use your KairosVista Google account to access Mike.
+                        </p>
+                        <Button
+                            type="button"
+                            disabled={loading}
+                            onClick={handleGoogleSignup}
+                            className="mt-6 w-full rounded-md bg-white px-4 py-2 text-sm font-medium text-neutral-900 transition hover:bg-neutral-200"
+                        >
+                            {loading
+                                ? "Redirecting..."
+                                : "Continue with Google"}
+                        </Button>
+
+                        {error && (
+                            <div className="mt-4 rounded border border-red-400/40 bg-red-950/40 p-3 text-sm text-red-200">
+                                {error}
+                            </div>
+                        )}
+                    </div>
+                    <p className="text-center text-xs text-neutral-400">
+                        KairosVista authorized personnel only.
+                    </p>
+                </div>
+            </main>
         </div>
     );
 }
