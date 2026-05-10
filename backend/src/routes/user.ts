@@ -14,6 +14,8 @@ export const userRouter = Router();
 
 const MONTHLY_CREDIT_LIMIT = 999999;
 
+const DEFAULT_TABULAR_MAX_PAGES = 250;
+
 type UserProfileRow = {
   display_name: string | null;
   organisation: string | null;
@@ -21,6 +23,7 @@ type UserProfileRow = {
   credits_reset_date: string;
   tier: string;
   tabular_model: string;
+  tabular_max_pages: number;
 };
 
 type OAuthProfileMetadata = {
@@ -41,6 +44,7 @@ function serializeProfile(
     creditsRemaining: Math.max(MONTHLY_CREDIT_LIMIT - creditsUsed, 0),
     tier: row.tier || "Free",
     tabularModel: resolveModel(row.tabular_model, DEFAULT_TABULAR_MODEL),
+    tabularMaxPages: row.tabular_max_pages ?? DEFAULT_TABULAR_MAX_PAGES,
     ...(apiKeyStatus ? { apiKeyStatus } : {}),
   };
 }
@@ -97,6 +101,7 @@ function validateProfilePayload(body: unknown):
     "displayName",
     "organisation",
     "tabularModel",
+    "tabularMaxPages",
   ]);
   const invalidField = Object.keys(raw).find((key) => !allowedFields.has(key));
   if (invalidField) {
@@ -107,6 +112,7 @@ function validateProfilePayload(body: unknown):
     display_name?: string | null;
     organisation?: string | null;
     tabular_model?: string;
+    tabular_max_pages?: number;
     updated_at: string;
   } = { updated_at: new Date().toISOString() };
 
@@ -133,6 +139,14 @@ function validateProfilePayload(body: unknown):
       return { ok: false, detail: "Unsupported tabularModel" };
     }
     update.tabular_model = resolved;
+  }
+
+  if ("tabularMaxPages" in raw) {
+    const v = Number(raw.tabularMaxPages);
+    if (!Number.isInteger(v) || v < 10 || v > 2000) {
+      return { ok: false, detail: "tabularMaxPages must be an integer between 10 and 2000" };
+    }
+    update.tabular_max_pages = v;
   }
 
   return { ok: true, update };
@@ -183,7 +197,7 @@ async function backfillBlankProfileFields(
     .update(update)
     .eq("user_id", userId)
     .select(
-      "display_name, organisation, message_credits_used, credits_reset_date, tier, tabular_model",
+      "display_name, organisation, message_credits_used, credits_reset_date, tier, tabular_model, tabular_max_pages",
     )
     .single();
   if (error) return { data: row, error };
@@ -201,7 +215,7 @@ async function loadProfile(
   let { data, error } = await db
     .from("user_profiles")
     .select(
-      "display_name, organisation, message_credits_used, credits_reset_date, tier, tabular_model",
+      "display_name, organisation, message_credits_used, credits_reset_date, tier, tabular_model, tabular_max_pages",
     )
     .eq("user_id", userId)
     .maybeSingle();
@@ -218,7 +232,7 @@ async function loadProfile(
     const created = await db
       .from("user_profiles")
       .select(
-        "display_name, organisation, message_credits_used, credits_reset_date, tier, tabular_model",
+        "display_name, organisation, message_credits_used, credits_reset_date, tier, tabular_model, tabular_max_pages",
       )
       .eq("user_id", userId)
       .single();
@@ -248,7 +262,7 @@ async function loadProfile(
       })
       .eq("user_id", userId)
       .select(
-        "display_name, organisation, message_credits_used, credits_reset_date, tier, tabular_model",
+        "display_name, organisation, message_credits_used, credits_reset_date, tier, tabular_model, tabular_max_pages",
       )
       .single();
 
