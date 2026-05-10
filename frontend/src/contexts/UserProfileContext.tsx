@@ -103,6 +103,7 @@ export function UserProfileProvider({ children }: { children: ReactNode }) {
                 creditsRemaining: 999999, // temporarily unlimited
                 tier: "Free",
                 tabularModel: "gemini-3-flash-preview",
+                tabularMaxPages: 250,
                 apiKeys: emptyApiKeys(),
             });
         } finally {
