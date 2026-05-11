@@ -10,7 +10,8 @@ import {
     type ChatMessage,
     type TabularCellStore,
 } from "../lib/chatTools";
-import { completeText, streamChatWithTools } from "../lib/llm";
+import { completeText, streamChatWithTools, streamGeminiMultimodal, streamClaudeMultimodal, providerForModel } from "../lib/llm";
+import type { GeminiUserPart } from "../lib/llm";
 import { getUserApiKeys, getUserModelSettings } from "../lib/userSettings";
 import {
     checkProjectAccess,
@@ -295,13 +296,22 @@ function pageLimitError(totalPages: number, maxPages: number): CellResult {
     };
 }
 
+type SourceText = {
+    documentId: string;
+    filename: string;
+    text: string;
+    /** Raw PDF bytes kept when text extraction yielded nothing (scanned PDF). */
+    rawPdfBase64?: string;
+};
+
 async function loadSourceTexts(
     docs: SourceDocument[],
     db: SupabaseDb,
-): Promise<{ documentId: string; filename: string; text: string }[]> {
+): Promise<SourceText[]> {
     return Promise.all(
         docs.map(async (doc) => {
             let markdown = "";
+            let rawPdfBase64: string | undefined;
             const active = await loadActiveVersion(doc.id, db);
             if (active) {
                 const buf = await downloadFile(active.storage_path);
@@ -317,12 +327,19 @@ async function loadSourceTexts(
                             err,
                         );
                     }
+                    // If the PDF yielded no text it is likely a scanned image.
+                    // Keep the raw bytes so queryGeminiAllColumns can pass them
+                    // as native inline data for vision-based extraction.
+                    if (!markdown.trim() && doc.file_type === "pdf") {
+                        rawPdfBase64 = Buffer.from(buf).toString("base64");
+                    }
                 }
             }
             return {
                 documentId: doc.id,
                 filename: doc.filename,
                 text: markdown,
+                rawPdfBase64,
             };
         }),
     );
@@ -1882,7 +1899,7 @@ type Column = {
 async function queryGeminiAllColumns(
     model: string,
     rowLabel: string,
-    sources: { documentId: string; filename: string; text: string }[],
+    sources: SourceText[],
     columns: Column[],
     onResult: (columnIndex: number, result: CellResult) => Promise<void>,
     apiKeys?: import("../lib/llm").UserApiKeys,
@@ -1908,14 +1925,6 @@ Rules:
 - "reasoning": brief explanation of the extraction
 - The "summary" and "reasoning" string VALUES may use markdown (bullets, bold, italics, etc.) — escape newlines as \\n inside the JSON string. This markdown is rendered in the UI.
 - Output ONLY the JSON lines themselves. Do NOT wrap the response in markdown code fences (e.g. \`\`\`json), and do not add any preamble or summary.`;
-
-    const sourceText = sources
-        .map(
-            (source) =>
-                `<source document_id="${source.documentId}" filename="${source.filename}">\n${source.text.slice(0, 80_000)}\n</source>`,
-        )
-        .join("\n\n");
-    const USER = `Review row: ${rowLabel}\n\nSources:\n${sourceText}\n\n---\nColumns to extract:\n${columnsDesc}`;
 
     let contentBuffer = "";
     const pending: Promise<unknown>[] = [];
@@ -1947,28 +1956,81 @@ Rules:
         }
     };
 
+    const onContentDelta = (delta: string) => {
+        contentBuffer += delta;
+        let newlineIdx: number;
+        while ((newlineIdx = contentBuffer.indexOf("\n")) !== -1) {
+            const completedLine = contentBuffer.slice(0, newlineIdx);
+            contentBuffer = contentBuffer.slice(newlineIdx + 1);
+            pending.push(processLine(completedLine));
+        }
+    };
+
     try {
-        await streamChatWithTools({
-            model,
-            systemPrompt: SYSTEM,
-            messages: [{ role: "user", content: USER }],
-            tools: [],
-            apiKeys,
-            callbacks: {
-                onContentDelta: (delta) => {
-                    contentBuffer += delta;
-                    let newlineIdx: number;
-                    while ((newlineIdx = contentBuffer.indexOf("\n")) !== -1) {
-                        const completedLine = contentBuffer.slice(
-                            0,
-                            newlineIdx,
-                        );
-                        contentBuffer = contentBuffer.slice(newlineIdx + 1);
-                        pending.push(processLine(completedLine));
-                    }
-                },
-            },
-        });
+        const provider = providerForModel(model);
+        const hasScannedPdf = sources.some((s) => s.rawPdfBase64 && !s.text.trim());
+
+        if (hasScannedPdf && provider === "openai") {
+            // OpenAI Responses API does not support inline PDF data.
+            for (const col of columns) {
+                await onResult(col.index, {
+                    summary: "Not processed: scanned PDFs require a Gemini or Claude model. Update your model preference in Account Settings.",
+                    flag: "grey",
+                    reasoning: "OpenAI does not support native PDF vision.",
+                });
+            }
+            return;
+        }
+
+        if (hasScannedPdf && (provider === "gemini" || provider === "claude")) {
+            const userParts: GeminiUserPart[] = [
+                { text: `Review row: ${rowLabel}\n\nColumns to extract:\n${columnsDesc}\n\nDocuments:` },
+            ];
+            for (const source of sources) {
+                userParts.push({ text: `Document: ${source.filename} (id: ${source.documentId})` });
+                if (source.rawPdfBase64) {
+                    userParts.push({ inlineData: { mimeType: "application/pdf", data: source.rawPdfBase64 } });
+                } else {
+                    userParts.push({
+                        text: `<source document_id="${source.documentId}" filename="${source.filename}">\n${source.text.slice(0, 80_000)}\n</source>`,
+                    });
+                }
+            }
+            if (provider === "gemini") {
+                await streamGeminiMultimodal({
+                    model,
+                    systemPrompt: SYSTEM,
+                    userParts,
+                    apiKeys: { gemini: apiKeys?.gemini },
+                    callbacks: { onContentDelta },
+                });
+            } else {
+                await streamClaudeMultimodal({
+                    model,
+                    systemPrompt: SYSTEM,
+                    userParts,
+                    apiKeys: { claude: apiKeys?.claude },
+                    callbacks: { onContentDelta },
+                });
+            }
+        } else {
+            const sourceText = sources
+                .map(
+                    (source) =>
+                        `<source document_id="${source.documentId}" filename="${source.filename}">\n${source.text.slice(0, 80_000)}\n</source>`,
+                )
+                .join("\n\n");
+            const USER = `Review row: ${rowLabel}\n\nSources:\n${sourceText}\n\n---\nColumns to extract:\n${columnsDesc}`;
+
+            await streamChatWithTools({
+                model,
+                systemPrompt: SYSTEM,
+                messages: [{ role: "user", content: USER }],
+                tools: [],
+                apiKeys,
+                callbacks: { onContentDelta },
+            });
+        }
     } catch (err) {
         console.error("[queryGeminiAllColumns] stream failed", err);
     }

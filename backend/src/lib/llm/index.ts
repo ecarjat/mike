@@ -1,11 +1,14 @@
-import { streamClaude, completeClaudeText } from "./claude";
-import { streamGemini, completeGeminiText } from "./gemini";
+import { streamClaude, completeClaudeText, streamClaudeMultimodal } from "./claude";
+import { streamGemini, streamGeminiMultimodal, completeGeminiText } from "./gemini";
 import { streamOpenAI, completeOpenAIText } from "./openai";
 import { providerForModel } from "./models";
 import type { StreamChatParams, StreamChatResult, UserApiKeys } from "./types";
 
 export * from "./types";
 export * from "./models";
+export { streamGeminiMultimodal } from "./gemini";
+export { streamClaudeMultimodal } from "./claude";
+export type { GeminiUserPart } from "./gemini";
 
 export async function streamChatWithTools(
     params: StreamChatParams,

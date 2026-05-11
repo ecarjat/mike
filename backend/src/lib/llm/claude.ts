@@ -155,5 +155,47 @@ export async function completeClaudeText(params: {
     return text;
 }
 
+export async function streamClaudeMultimodal(params: {
+    model: string;
+    systemPrompt: string;
+    userParts: import("./gemini").GeminiUserPart[];
+    apiKeys?: { claude?: string | null };
+    callbacks?: import("./types").StreamCallbacks;
+}): Promise<{ fullText: string }> {
+    const anthropic = client(params.apiKeys?.claude);
+
+    const content: ContentBlock[] = [];
+    for (const part of params.userParts) {
+        if (part.inlineData?.mimeType === "application/pdf") {
+            content.push({
+                type: "document",
+                source: {
+                    type: "base64",
+                    media_type: "application/pdf",
+                    data: part.inlineData.data,
+                },
+            } as unknown as ContentBlock);
+        } else if (part.text) {
+            content.push({ type: "text", text: part.text });
+        }
+    }
+
+    let fullText = "";
+    const stream = anthropic.messages.stream({
+        model: params.model,
+        system: params.systemPrompt,
+        messages: [{ role: "user", content: content as Anthropic.ContentBlockParam[] }],
+        max_tokens: MAX_TOKENS,
+    });
+
+    stream.on("text", (delta) => {
+        fullText += delta;
+        params.callbacks?.onContentDelta?.(delta);
+    });
+
+    await stream.finalMessage();
+    return { fullText };
+}
+
 // Helper re-export for callers wanting to hand normalized results back in.
 export type { NormalizedToolResult };

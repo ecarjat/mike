@@ -21,7 +21,11 @@ type GeminiPart = {
     // a functionCall. It must be echoed back verbatim on the same part when
     // we replay the model's turn, or the API rejects the next call.
     thoughtSignature?: string;
+    // Native multimodal: pass a file (PDF, image, …) as base64 inline data.
+    inlineData?: { mimeType: string; data: string };
 };
+
+export type GeminiUserPart = Pick<GeminiPart, "text" | "inlineData">;
 
 type GeminiContent = {
     role: "user" | "model";
@@ -140,6 +144,41 @@ export async function streamGemini(
         });
     }
 
+    return { fullText };
+}
+
+/**
+ * Like streamGemini but lets the caller pass an explicit array of parts for
+ * the single user turn — used for multimodal requests (e.g. inline PDF data).
+ */
+export async function streamGeminiMultimodal(params: {
+    model: string;
+    systemPrompt: string;
+    userParts: GeminiUserPart[];
+    apiKeys?: { gemini?: string | null };
+    callbacks?: import("./types").StreamCallbacks;
+}): Promise<{ fullText: string }> {
+    const ai = client(params.apiKeys?.gemini);
+    let fullText = "";
+    const stream = await ai.models.generateContentStream({
+        model: params.model,
+        contents: [{ role: "user", parts: params.userParts as GeminiPart[] }],
+        config: {
+            systemInstruction: params.systemPrompt,
+            thinkingConfig: { thinkingBudget: 0 },
+        },
+    });
+    for await (const chunk of stream) {
+        const parts =
+            (chunk as { candidates?: { content?: { parts?: GeminiPart[] } }[] })
+                .candidates?.[0]?.content?.parts ?? [];
+        for (const part of parts) {
+            if (part.text && !part.thought) {
+                fullText += part.text;
+                params.callbacks?.onContentDelta?.(part.text);
+            }
+        }
+    }
     return { fullText };
 }
 
