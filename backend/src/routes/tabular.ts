@@ -16,6 +16,7 @@ import { getUserApiKeys, getUserModelSettings } from "../lib/userSettings";
 import {
     checkProjectAccess,
     ensureReviewAccess,
+    filterAccessibleDocumentIds,
     listAccessibleProjectIds,
 } from "../lib/access";
 
@@ -514,6 +515,14 @@ tabularRouter.post("/", requireAuth, async (req, res) => {
         if (!access.ok)
             return void res.status(404).json({ detail: "Project not found" });
     }
+    const allowedDocumentIds = Array.isArray(document_ids)
+        ? await filterAccessibleDocumentIds(
+              document_ids,
+              userId,
+              userEmail,
+              db,
+          )
+        : [];
     const { data: review, error } = await db
         .from("tabular_reviews")
         .insert({
