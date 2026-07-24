@@ -47,7 +47,6 @@ from public.tabular_cells cell
 join public.documents document on document.id = cell.document_id
 left join public.document_versions version
   on version.id = document.current_version_id
-  and version.deleted_at is null
 where cell.row_id is null
   and not exists (
     select 1 from public.tabular_review_rows row
