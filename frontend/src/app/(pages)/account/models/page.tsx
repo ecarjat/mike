@@ -43,7 +43,7 @@ export default function ModelPreferencesPage() {
     const [optimisticValues, setOptimisticValues] = useState<
         Partial<Record<ModelPreferenceField, string>>
     >({});
-    const [maxPagesDraft, setMaxPagesDraft] = useState("");
+    const [maxPagesDraft, setMaxPagesDraft] = useState<string | null>(null);
     const [savingMaxPages, setSavingMaxPages] = useState(false);
     const [savedMaxPages, setSavedMaxPages] = useState(false);
     const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -53,12 +53,6 @@ export default function ModelPreferencesPage() {
             if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
         };
     }, []);
-
-    useEffect(() => {
-        if (profile?.tabularMaxPages != null) {
-            setMaxPagesDraft(String(profile.tabularMaxPages));
-        }
-    }, [profile?.tabularMaxPages]);
 
     const handleModelChange = async (
         field: ModelPreferenceField,
@@ -84,7 +78,9 @@ export default function ModelPreferencesPage() {
         }
     };
 
-    const parsedMaxPages = Number(maxPagesDraft);
+    const maxPagesValue =
+        maxPagesDraft ?? String(profile?.tabularMaxPages ?? 250);
+    const parsedMaxPages = Number(maxPagesValue);
     const maxPagesValid =
         Number.isInteger(parsedMaxPages) &&
         parsedMaxPages >= 10 &&
@@ -166,7 +162,7 @@ export default function ModelPreferencesPage() {
                             type="number"
                             min={10}
                             max={2000}
-                            value={maxPagesDraft}
+                            value={maxPagesValue}
                             onChange={(event) => {
                                 setMaxPagesDraft(event.target.value);
                                 setSavedMaxPages(false);

@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type Response } from "express";
 import { requireAuth } from "../middleware/auth";
 import { createServerSupabase } from "../lib/supabase";
 import { downloadFile } from "../lib/storage";
@@ -92,6 +92,25 @@ type SourceDocument = {
     created_at?: string | null;
 };
 type SupabaseDb = ReturnType<typeof createServerSupabase>;
+
+function distinctStrings(values: unknown[]): string[] {
+    return [
+        ...new Set(
+            values.filter(
+                (value): value is string =>
+                    typeof value === "string" && value.length > 0,
+            ),
+        ),
+    ];
+}
+
+function cellKey(rowId: string, columnIndex: number): string {
+    return `${rowId}:${columnIndex}`;
+}
+
+function rowSourceKey(row: ReviewRow): string {
+    return [...(row.source_document_ids ?? [])].sort().join("|");
+}
 
 function normalizeGrouping(value: unknown): DocumentGrouping {
     return value === "folder" ? "folder" : "document";
@@ -272,6 +291,180 @@ async function loadReviewRows(
         source_document_ids:
             byRow.get(row.id) ?? (row.document_id ? [row.document_id] : []),
     }));
+}
+
+async function loadGroupedRowContent(
+    documents: SourceDocument[],
+    db: SupabaseDb,
+): Promise<{ text: string; rawPdfBase64?: string }> {
+    const parts: string[] = [];
+    let singleRawPdf: string | undefined;
+    for (const document of documents) {
+        const active = await loadActiveVersion(document.id, db);
+        if (!active) continue;
+        const bytes = await downloadFile(active.storage_path);
+        if (!bytes) continue;
+        let text = "";
+        try {
+            text = await extractDocumentMarkdown(bytes, active.file_type);
+        } catch (error) {
+            console.error(`[tabular/grouped] extraction error doc=${document.id}`, error);
+        }
+        if (text.trim()) {
+            parts.push(
+                `<source document_id="${document.id}" filename="${active.filename}">\n${text.slice(0, 80_000)}\n</source>`,
+            );
+        } else if (
+            documents.length === 1 &&
+            active.file_type?.toLowerCase() === "pdf"
+        ) {
+            singleRawPdf = Buffer.from(bytes).toString("base64");
+        }
+    }
+    return { text: parts.join("\n\n"), rawPdfBase64: singleRawPdf };
+}
+
+async function generateFolderGroupedReview(params: {
+    reviewId: string;
+    review: Record<string, unknown>;
+    userId: string;
+    db: SupabaseDb;
+    res: Response;
+    columns: Column[];
+}) {
+    const { reviewId, review, userId, db, res, columns } = params;
+    const rows = await loadReviewRows(db, reviewId);
+    const sourceIds = [
+        ...new Set(rows.flatMap((row) => row.source_document_ids ?? [])),
+    ];
+    const sourceDocuments = await fetchSourceDocuments(db, sourceIds);
+    const documentsById = new Map(sourceDocuments.map((doc) => [doc.id, doc]));
+    const { tabular_model, tabular_max_pages, api_keys } =
+        await getUserModelSettings(userId, db);
+    const missingKey = missingModelApiKey(tabular_model, api_keys);
+    if (missingKey) {
+        res.status(422).json({ code: "missing_api_key", ...missingKey });
+        return;
+    }
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders();
+    const write = (line: string) => res.write(line);
+
+    try {
+        for (const row of rows) {
+            const rowDocuments = (row.source_document_ids ?? [])
+                .map((id) => documentsById.get(id))
+                .filter((doc): doc is SourceDocument => !!doc);
+            const estimatedPages = rowDocuments.length * 50;
+            const cells = await db
+                .from("tabular_cells")
+                .select("*")
+                .eq("review_id", reviewId)
+                .eq("row_id", row.id);
+            const byColumn = new Map(
+                (cells.data ?? []).map((cell) => [cell.column_index, cell]),
+            );
+            const pendingColumns = columns.filter((column) => {
+                const cell = byColumn.get(column.index);
+                return !(cell?.status === "done" && cell?.content);
+            });
+            if (!pendingColumns.length) continue;
+
+            for (const column of pendingColumns) {
+                const cell = byColumn.get(column.index);
+                if (cell) {
+                    await db
+                        .from("tabular_cells")
+                        .update({ status: "generating", content: null })
+                        .eq("id", cell.id);
+                } else {
+                    await db.from("tabular_cells").insert({
+                        review_id: reviewId,
+                        row_id: row.id,
+                        document_id: row.document_id,
+                        column_index: column.index,
+                        status: "generating",
+                    });
+                }
+                write(
+                    `data: ${JSON.stringify({ type: "cell_update", row_id: row.id, document_id: row.document_id, column_index: column.index, content: null, status: "generating" })}\n\n`,
+                );
+            }
+
+            if (!rowDocuments.length || estimatedPages > tabular_max_pages) {
+                const result: CellResult = !rowDocuments.length
+                    ? {
+                          summary: "No source documents found for this row.",
+                          flag: "red",
+                          reasoning: "The review row has no accessible documents.",
+                      }
+                    : {
+                          summary: `Not processed: this row exceeds the configured ${tabular_max_pages}-page limit.`,
+                          flag: "red",
+                          reasoning: "The page count is conservatively estimated while grouped documents are prepared.",
+                      };
+                for (const column of pendingColumns) {
+                    await db
+                        .from("tabular_cells")
+                        .update({ content: JSON.stringify(result), status: "error" })
+                        .eq("review_id", reviewId)
+                        .eq("row_id", row.id)
+                        .eq("column_index", column.index);
+                    write(
+                        `data: ${JSON.stringify({ type: "cell_update", row_id: row.id, document_id: row.document_id, column_index: column.index, content: result, status: "error" })}\n\n`,
+                    );
+                }
+                continue;
+            }
+
+            const content = await loadGroupedRowContent(rowDocuments, db);
+            const received = new Set<number>();
+            await queryTabularAllColumns(
+                tabular_model,
+                row.label,
+                content.text,
+                pendingColumns,
+                async (columnIndex, result) => {
+                    received.add(columnIndex);
+                    await db
+                        .from("tabular_cells")
+                        .update({ content: JSON.stringify(result), status: "done" })
+                        .eq("review_id", reviewId)
+                        .eq("row_id", row.id)
+                        .eq("column_index", columnIndex);
+                    write(
+                        `data: ${JSON.stringify({ type: "cell_update", row_id: row.id, document_id: row.document_id, column_index: columnIndex, content: result, status: "done" })}\n\n`,
+                    );
+                },
+                api_keys,
+                content.rawPdfBase64,
+            );
+            for (const column of pendingColumns) {
+                if (received.has(column.index)) continue;
+                const result: CellResult = {
+                    summary: "Generation failed. Check server logs for details.",
+                    flag: "red",
+                    reasoning: "No valid result was received for this column.",
+                };
+                await db
+                    .from("tabular_cells")
+                    .update({ content: JSON.stringify(result), status: "error" })
+                    .eq("review_id", reviewId)
+                    .eq("row_id", row.id)
+                    .eq("column_index", column.index);
+                write(
+                    `data: ${JSON.stringify({ type: "cell_update", row_id: row.id, document_id: row.document_id, column_index: column.index, content: result, status: "error" })}\n\n`,
+                );
+            }
+        }
+        write("data: [DONE]\n\n");
+    } finally {
+        res.end();
+    }
 }
 
 function providerLabel(provider: Provider): string {
@@ -569,6 +762,8 @@ tabularRouter.patch("/:reviewId", requireAuth, async (req, res) => {
     const { reviewId } = req.params;
     const updates: Record<string, unknown> = {};
     if (req.body.title != null) updates.title = req.body.title;
+    const documentGroupingUpdateProvided =
+        req.body.document_grouping !== undefined;
     const projectIdUpdateProvided = req.body.project_id !== undefined;
     const projectIdUpdate =
         req.body.project_id === null
@@ -629,6 +824,19 @@ tabularRouter.patch("/:reviewId", requireAuth, async (req, res) => {
         }
         updates.columns_config = req.body.columns_config;
     }
+    if (Array.isArray(req.body.document_ids) && !access.isOwner) {
+        return void res.status(403).json({
+            detail: "Only the review owner can change documents",
+        });
+    }
+    if (documentGroupingUpdateProvided) {
+        if (!access.isOwner) {
+            return void res.status(403).json({
+                detail: "Only the review owner can change grouping",
+            });
+        }
+        updates.document_grouping = normalizeGrouping(req.body.document_grouping);
+    }
     if (sharedWithUpdate !== undefined) {
         if (!access.isOwner)
             return void res
@@ -667,6 +875,17 @@ tabularRouter.patch("/:reviewId", requireAuth, async (req, res) => {
         updates.project_id = projectIdUpdate;
     }
 
+    let persistedDocumentIds: string[] | undefined;
+    if (Array.isArray(req.body.document_ids)) {
+        persistedDocumentIds = await filterAccessibleDocumentIds(
+            req.body.document_ids,
+            userId,
+            userEmail,
+            db,
+        );
+        updates.document_ids = persistedDocumentIds;
+    }
+
     const { data: updatedReview, error: updateError } = await db
         .from("tabular_reviews")
         .update(updates)
@@ -678,109 +897,110 @@ tabularRouter.patch("/:reviewId", requireAuth, async (req, res) => {
             detail: updateError?.message ?? "Failed to update review",
         });
 
-    let persistedDocumentIds: string[] | undefined;
-    if (
-        Array.isArray(req.body.columns_config) ||
-        Array.isArray(req.body.document_ids)
-    ) {
+    const shouldRebuildRows =
+        Array.isArray(req.body.document_ids) ||
+        documentGroupingUpdateProvided ||
+        projectIdUpdateProvided;
+    if (shouldRebuildRows) {
+        const oldRows = await loadReviewRows(db, reviewId);
+        const oldRowsById = new Map(oldRows.map((row) => [row.id, row]));
+        const { data: oldCells } = await db
+            .from("tabular_cells")
+            .select("row_id, column_index, content, status")
+            .eq("review_id", reviewId);
+        const oldCellBySourceKey = new Map<
+            string,
+            { content: unknown; status: string }
+        >();
+        for (const cell of oldCells ?? []) {
+            if (!cell.row_id) continue;
+            const row = oldRowsById.get(cell.row_id);
+            if (!row) continue;
+            oldCellBySourceKey.set(`${rowSourceKey(row)}:${cell.column_index}`, {
+                content: cell.content,
+                status: cell.status,
+            });
+        }
+
+        const { error: deleteRowsError } = await db
+            .from("tabular_review_rows")
+            .delete()
+            .eq("review_id", reviewId);
+        if (deleteRowsError)
+            return void res.status(500).json({ detail: deleteRowsError.message });
+
+        const documentIds =
+            persistedDocumentIds ??
+            (Array.isArray(updatedReview.document_ids)
+                ? (updatedReview.document_ids as string[])
+                : []);
+        try {
+            await createRowsForReview(
+                db,
+                reviewId,
+                updatedReview.project_id,
+                documentIds,
+                (updatedReview.columns_config ?? []) as Column[],
+                normalizeGrouping(updatedReview.document_grouping),
+            );
+            const newRows = await loadReviewRows(db, reviewId);
+            for (const row of newRows) {
+                for (const column of (updatedReview.columns_config ?? []) as Column[]) {
+                    const previous = oldCellBySourceKey.get(
+                        `${rowSourceKey(row)}:${column.index}`,
+                    );
+                    if (!previous?.content) continue;
+                    await db
+                        .from("tabular_cells")
+                        .update({
+                            content: previous.content,
+                            status: previous.status,
+                        })
+                        .eq("review_id", reviewId)
+                        .eq("row_id", row.id)
+                        .eq("column_index", column.index);
+                }
+            }
+        } catch (error) {
+            return void res.status(500).json({
+                detail:
+                    error instanceof Error
+                        ? error.message
+                        : "Failed to rebuild review rows",
+            });
+        }
+    } else if (Array.isArray(req.body.columns_config)) {
+        const rows = await loadReviewRows(db, reviewId);
         const { data: existingCells } = await db
             .from("tabular_cells")
-            .select("document_id,column_index")
+            .select("row_id, document_id, column_index")
             .eq("review_id", reviewId);
         const existingKeys = new Set(
-            (existingCells ?? []).map(
-                (cell) => `${cell.document_id}:${cell.column_index}`,
+            (existingCells ?? []).map((cell) =>
+                cell.row_id
+                    ? cellKey(cell.row_id, cell.column_index)
+                    : `${cell.document_id}:${cell.column_index}`,
             ),
         );
-
-        let documentIds: string[];
-
-        if (Array.isArray(req.body.document_ids)) {
-            // document_ids is the new source of truth — delete removed docs' cells
-            const requestedDocIds = req.body.document_ids as string[];
-            const existingDocIds = (existingCells ?? []).map(
-                (cell) => cell.document_id,
-            );
-            const existingDocIdSet = new Set(existingDocIds);
-            const newDocCandidates = requestedDocIds.filter(
-                (id) => !existingDocIdSet.has(id),
-            );
-            const newDocAllowed = await filterAccessibleDocumentIds(
-                newDocCandidates,
-                userId,
-                userEmail,
-                db,
-            );
-            const newDocAllowedSet = new Set(newDocAllowed);
-            const newDocIds = requestedDocIds.filter(
-                (id) => existingDocIdSet.has(id) || newDocAllowedSet.has(id),
-            );
-            const removedDocIds = existingDocIds.filter(
-                (id) => !newDocIds.includes(id),
-            );
-
-            if (removedDocIds.length > 0) {
-                const { error: deleteError } = await db
-                    .from("tabular_cells")
-                    .delete()
-                    .eq("review_id", reviewId)
-                    .in("document_id", removedDocIds);
-                if (deleteError)
-                    return void res
-                        .status(500)
-                        .json({ detail: deleteError.message });
-            }
-
-            documentIds = newDocIds;
-        } else {
-            // No document change — derive from existing cells
-            documentIds = [
-                ...new Set(
-                    (existingCells ?? []).map((cell) => cell.document_id),
-                ),
-            ];
-        }
-
-        if (Array.isArray(req.body.document_ids)) {
-            persistedDocumentIds = documentIds;
-            const { error: documentIdsError } = await db
-                .from("tabular_reviews")
-                .update({
-                    document_ids: documentIds,
-                    updated_at: new Date().toISOString(),
-                })
-                .eq("id", reviewId);
-            if (documentIdsError)
-                return void res.status(500).json({
-                    detail: documentIdsError.message,
-                });
-        }
-
-        const activeColumns = Array.isArray(req.body.columns_config)
-            ? req.body.columns_config
-            : (updatedReview.columns_config ?? []);
-        const newCells = documentIds.flatMap((documentId) =>
-            activeColumns
+        const newCells = rows.flatMap((row) =>
+            ((updatedReview.columns_config ?? []) as Column[])
                 .filter(
-                    (column: { index: number }) =>
-                        !existingKeys.has(`${documentId}:${column.index}`),
+                    (column) => !existingKeys.has(cellKey(row.id, column.index)),
                 )
-                .map((column: { index: number }) => ({
+                .map((column) => ({
                     review_id: reviewId,
-                    document_id: documentId,
+                    row_id: row.id,
+                    document_id: row.document_id,
                     column_index: column.index,
                     status: "pending",
                 })),
         );
-
-        if (newCells.length > 0) {
+        if (newCells.length) {
             const { error: insertError } = await db
                 .from("tabular_cells")
                 .insert(newCells);
             if (insertError)
-                return void res
-                    .status(500)
-                    .json({ detail: insertError.message });
+                return void res.status(500).json({ detail: insertError.message });
         }
     }
 
@@ -805,18 +1025,23 @@ tabularRouter.delete("/:reviewId", requireAuth, async (req, res) => {
 });
 
 // POST /tabular-review/:reviewId/clear-cells
-// Reset cells to an empty/pending state for the given document_ids. Does not
-// delete the rows — it blanks `content` and sets `status` back to "pending".
+// Reset cells to an empty/pending state for the given row_ids or document_ids.
 tabularRouter.post("/:reviewId/clear-cells", requireAuth, async (req, res) => {
     const userId = res.locals.userId as string;
     const userEmail = res.locals.userEmail as string | undefined;
     const { reviewId } = req.params;
-    const { document_ids } = req.body as { document_ids?: string[] };
+    const { document_ids, row_ids } = req.body as {
+        document_ids?: string[];
+        row_ids?: string[];
+    };
 
-    if (!Array.isArray(document_ids) || document_ids.length === 0)
+    if (
+        (!Array.isArray(row_ids) || row_ids.length === 0) &&
+        (!Array.isArray(document_ids) || document_ids.length === 0)
+    )
         return void res
             .status(400)
-            .json({ detail: "document_ids is required" });
+            .json({ detail: "row_ids or document_ids is required" });
 
     const db = createServerSupabase();
     const { data: review, error: reviewError } = await db
@@ -830,11 +1055,14 @@ tabularRouter.post("/:reviewId/clear-cells", requireAuth, async (req, res) => {
     if (!access.ok)
         return void res.status(404).json({ detail: "Review not found" });
 
-    const { error } = await db
+    let query = db
         .from("tabular_cells")
         .update({ content: null, status: "pending" })
-        .eq("review_id", reviewId)
-        .in("document_id", document_ids);
+        .eq("review_id", reviewId);
+    query = Array.isArray(row_ids) && row_ids.length
+        ? query.in("row_id", row_ids)
+        : query.in("document_id", document_ids ?? []);
+    const { error } = await query;
     if (error) return void res.status(500).json({ detail: error.message });
     res.status(204).send();
 });
@@ -847,15 +1075,18 @@ tabularRouter.post(
         const userId = res.locals.userId as string;
         const userEmail = res.locals.userEmail as string | undefined;
         const { reviewId } = req.params;
-        const { document_id, column_index } = req.body as {
-            document_id: string;
+        const { document_id, row_id, column_index } = req.body as {
+            document_id?: string;
+            row_id?: string;
             column_index: number;
         };
 
-        if (!document_id || column_index == null)
+        if ((!document_id && !row_id) || column_index == null)
             return void res
                 .status(400)
-                .json({ detail: "document_id and column_index are required" });
+                .json({
+                    detail: "row_id or document_id and column_index are required",
+                });
 
         const db = createServerSupabase();
         const { data: review, error: reviewError } = await db
@@ -881,24 +1112,26 @@ tabularRouter.post(
         if (!column)
             return void res.status(400).json({ detail: "Column not found" });
 
-        const docAllowed = await filterAccessibleDocumentIds(
-            [document_id],
+        const rows = await loadReviewRows(db, reviewId);
+        const row = row_id
+            ? rows.find((candidate) => candidate.id === row_id)
+            : rows.find((candidate) => candidate.document_id === document_id);
+        if (!row)
+            return void res.status(404).json({ detail: "Review row not found" });
+        const sourceIds = row.source_document_ids ?? [];
+        const allowedSourceIds = await filterAccessibleDocumentIds(
+            sourceIds,
             userId,
             userEmail,
             db,
         );
-        if (docAllowed.length === 0)
+        if (allowedSourceIds.length !== sourceIds.length)
             return void res.status(404).json({ detail: "Document not found" });
-        const { data: doc } = await db
-            .from("documents")
-            .select("id, current_version_id")
-            .eq("id", document_id)
-            .single();
-        if (!doc)
+        const sourceDocuments = await fetchSourceDocuments(db, sourceIds);
+        if (!sourceDocuments.length)
             return void res.status(404).json({ detail: "Document not found" });
-        const docActive = await loadActiveVersion(document_id, db);
 
-        const { tabular_model, api_keys } = await getUserModelSettings(
+        const { tabular_model, tabular_max_pages, api_keys } = await getUserModelSettings(
             userId,
             db,
         );
@@ -914,35 +1147,36 @@ tabularRouter.post(
             .from("tabular_cells")
             .update({ status: "generating", content: null })
             .eq("review_id", reviewId)
-            .eq("document_id", document_id)
+            .eq("row_id", row.id)
             .eq("column_index", column_index);
 
-        let markdown = "";
-        if (docActive) {
-            const buf = await downloadFile(docActive.storage_path);
-            if (buf) {
-                try {
-                    markdown = await extractDocumentMarkdown(
-                        buf,
-                        docActive.file_type,
-                    );
-                } catch (err) {
-                    console.error(
-                        `[regenerate-cell] extraction error doc=${document_id}`,
-                        err,
-                    );
-                }
-            }
+        if (sourceDocuments.length * 50 > tabular_max_pages) {
+            const result: CellResult = {
+                summary: `Not processed: this row exceeds the configured ${tabular_max_pages}-page limit.`,
+                flag: "red",
+                reasoning: "The grouped row was skipped before extraction to keep tabular review requests within the configured page limit.",
+            };
+            await db
+                .from("tabular_cells")
+                .update({ content: JSON.stringify(result), status: "error" })
+                .eq("review_id", reviewId)
+                .eq("row_id", row.id)
+                .eq("column_index", column_index);
+            return void res.status(400).json({ detail: result.summary });
         }
 
-        const result = await queryTabularCell(
+        const content = await loadGroupedRowContent(sourceDocuments, db);
+        let result: CellResult | null = null;
+        await queryTabularAllColumns(
             tabular_model,
-            docActive?.filename?.trim() || "Untitled document",
-            markdown,
-            column.prompt,
-            column.format,
-            column.tags,
+            row.label,
+            content.text,
+            [column],
+            async (_columnIndex, generatedResult) => {
+                result = generatedResult;
+            },
             api_keys,
+            content.rawPdfBase64,
         );
 
         if (!result) {
@@ -950,7 +1184,7 @@ tabularRouter.post(
                 .from("tabular_cells")
                 .update({ status: "error" })
                 .eq("review_id", reviewId)
-                .eq("document_id", document_id)
+                .eq("row_id", row.id)
                 .eq("column_index", column_index);
             return void res.status(500).json({ detail: "Generation failed" });
         }
@@ -959,7 +1193,7 @@ tabularRouter.post(
             .from("tabular_cells")
             .update({ content: JSON.stringify(result), status: "done" })
             .eq("review_id", reviewId)
-            .eq("document_id", document_id)
+            .eq("row_id", row.id)
             .eq("column_index", column_index);
 
         res.json(result);
@@ -993,6 +1227,18 @@ tabularRouter.post("/:reviewId/generate", requireAuth, async (req, res) => {
     }[] = review.columns_config ?? [];
     if (columns.length === 0)
         return void res.status(400).json({ detail: "No columns configured" });
+
+    if (review.document_grouping === "folder") {
+        await generateFolderGroupedReview({
+            reviewId,
+            review,
+            userId,
+            db,
+            res,
+            columns,
+        });
+        return;
+    }
 
     const { data: cells } = await db
         .from("tabular_cells")
@@ -1432,16 +1678,20 @@ tabularRouter.post("/:reviewId/chat", requireAuth, async (req, res) => {
     if (!reviewAccess.ok)
         return void res.status(404).json({ detail: "Review not found" });
 
-    // Fetch all cells and documents for this review
+    // Present folder review rows as the chat table's rows. The actual source
+    // documents are only needed to resolve their labels and active filenames.
     const { data: cells } = await db
         .from("tabular_cells")
         .select("*")
         .eq("review_id", reviewId);
-
-    const docIds = [
-        ...new Set((cells ?? []).map((c: any) => c.document_id as string)),
-    ];
-    let docs: {
+    const reviewRows = await loadReviewRows(db, reviewId);
+    const sourceDocIds = distinctStrings(
+        reviewRows.flatMap((row) => row.source_document_ids ?? []),
+    );
+    const docIds = sourceDocIds.length
+        ? sourceDocIds
+        : distinctStrings((cells ?? []).map((cell: any) => cell.document_id));
+    let sourceDocs: {
         id: string;
         filename: string;
         current_version_id?: string | null;
@@ -1458,13 +1708,23 @@ tabularRouter.post("/:reviewId/chat", requireAuth, async (req, res) => {
             filename?: string | null;
         }[];
         await attachActiveVersionPaths(db, attachedDocs);
-        docs = attachedDocs.map((doc) => ({
+        sourceDocs = attachedDocs.map((doc) => ({
             ...doc,
             filename:
                 (typeof doc.filename === "string" && doc.filename.trim()) ||
                 "Untitled document",
         }));
     }
+    const sourceDocsById = new Map(sourceDocs.map((doc) => [doc.id, doc]));
+    const docs = reviewRows.length
+        ? reviewRows.map((row) => ({
+              id: row.id,
+              filename:
+                  row.label ||
+                  sourceDocsById.get(row.document_id ?? "")?.filename ||
+                  "Untitled document",
+          }))
+        : sourceDocs;
 
     const sortedColumns = (
         (review.columns_config ?? []) as { index: number; name: string }[]
@@ -1475,7 +1735,7 @@ tabularRouter.post("/:reviewId/chat", requireAuth, async (req, res) => {
         documents: docs,
         cells: new Map(
             (cells ?? []).map((c: any) => [
-                `${c.column_index}:${c.document_id}`,
+                `${c.column_index}:${c.row_id ?? c.document_id}`,
                 parseCellContent(c.content),
             ]),
         ),

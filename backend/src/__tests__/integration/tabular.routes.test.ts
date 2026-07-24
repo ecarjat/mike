@@ -179,6 +179,31 @@ describe("tabular.routes", () => {
                 data: { id: "r9", title: "Gamma", document_ids: ["d1"] },
                 error: null,
             };
+            supabaseState.tables.documents = {
+                data: [
+                    {
+                        id: "d1",
+                        filename: "Agreement.pdf",
+                        file_type: "pdf",
+                        folder_id: null,
+                    },
+                ],
+                error: null,
+            };
+            supabaseState.tables.tabular_review_rows = {
+                data: [
+                    {
+                        id: "row-1",
+                        review_id: "r9",
+                        label: "Agreement.pdf",
+                        row_type: "document",
+                        folder_id: null,
+                        document_id: "d1",
+                        sort_index: 0,
+                    },
+                ],
+                error: null,
+            };
             // d2 is not accessible — it must be filtered out of the insert.
             filterAccessibleDocumentIds.mockResolvedValue(["d1"]);
 
@@ -200,13 +225,14 @@ describe("tabular.routes", () => {
             expect(reviewInsert?.payload).toMatchObject({
                 document_ids: ["d1"],
             });
-            // Cells are created for accessible docs × columns only (1 × 1).
+            // Cells are created for accessible review rows × columns only (1 × 1).
             const cellInsert = supabaseState.inserts.find(
                 (i) => i.table === "tabular_cells",
             );
             expect(cellInsert?.payload).toEqual([
                 {
                     review_id: "r9",
+                    row_id: "row-1",
                     document_id: "d1",
                     column_index: 0,
                     status: "pending",
@@ -399,14 +425,14 @@ describe("tabular.routes", () => {
 
     // ── POST /tabular-review/:reviewId/clear-cells ────────────────────────
     describe("POST /tabular-review/:reviewId/clear-cells", () => {
-        it("returns 400 when document_ids is missing", async () => {
+        it("returns 400 when neither row_ids nor document_ids is supplied", async () => {
             const res = await request(app)
                 .post("/tabular-review/r1/clear-cells")
                 .set(...AUTH)
                 .send({});
 
             expect(res.status).toBe(400);
-            expect(res.body.detail).toBe("document_ids is required");
+            expect(res.body.detail).toBe("row_ids or document_ids is required");
         });
 
         it("returns 404 when review access is denied", async () => {
@@ -442,7 +468,7 @@ describe("tabular.routes", () => {
 
     // ── POST /tabular-review/:reviewId/regenerate-cell ────────────────────
     describe("POST /tabular-review/:reviewId/regenerate-cell", () => {
-        it("returns 400 when document_id / column_index are missing", async () => {
+        it("returns 400 when row_id / document_id and column_index are missing", async () => {
             const res = await request(app)
                 .post("/tabular-review/r1/regenerate-cell")
                 .set(...AUTH)
@@ -450,7 +476,7 @@ describe("tabular.routes", () => {
 
             expect(res.status).toBe(400);
             expect(res.body.detail).toBe(
-                "document_id and column_index are required",
+                "row_id or document_id and column_index are required",
             );
         });
 
@@ -501,6 +527,20 @@ describe("tabular.routes", () => {
                 error: null,
             };
             filterAccessibleDocumentIds.mockResolvedValue([]);
+            supabaseState.tables.tabular_review_rows = {
+                data: [
+                    {
+                        id: "row-forbidden",
+                        review_id: "r1",
+                        label: "Restricted",
+                        row_type: "document",
+                        folder_id: null,
+                        document_id: "d-forbidden",
+                        sort_index: 0,
+                    },
+                ],
+                error: null,
+            };
 
             const res = await request(app)
                 .post("/tabular-review/r1/regenerate-cell")
@@ -522,7 +562,28 @@ describe("tabular.routes", () => {
                 error: null,
             };
             supabaseState.tables.documents = {
-                data: { id: "d1", current_version_id: null },
+                data: [
+                    {
+                        id: "d1",
+                        filename: "Agreement.pdf",
+                        file_type: "pdf",
+                        current_version_id: null,
+                    },
+                ],
+                error: null,
+            };
+            supabaseState.tables.tabular_review_rows = {
+                data: [
+                    {
+                        id: "row-1",
+                        review_id: "r1",
+                        label: "Agreement.pdf",
+                        row_type: "document",
+                        folder_id: null,
+                        document_id: "d1",
+                        sort_index: 0,
+                    },
+                ],
                 error: null,
             };
             getUserModelSettings.mockResolvedValue({

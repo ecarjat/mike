@@ -15,6 +15,7 @@ create table if not exists public.tabular_review_rows (
 );
 create index if not exists idx_tabular_review_rows_review
   on public.tabular_review_rows(review_id, sort_index);
+alter table public.tabular_review_rows enable row level security;
 
 create table if not exists public.tabular_review_row_sources (
   row_id uuid not null references public.tabular_review_rows(id) on delete cascade,
@@ -25,6 +26,7 @@ create table if not exists public.tabular_review_row_sources (
 );
 create index if not exists idx_tabular_review_row_sources_document
   on public.tabular_review_row_sources(document_id);
+alter table public.tabular_review_row_sources enable row level security;
 
 alter table public.tabular_cells
   add column if not exists row_id uuid references public.tabular_review_rows(id) on delete cascade;
@@ -61,3 +63,6 @@ from public.tabular_review_rows row
 where cell.row_id is null
   and row.review_id = cell.review_id
   and row.document_id = cell.document_id;
+
+revoke all on public.tabular_review_rows from anon, authenticated;
+revoke all on public.tabular_review_row_sources from anon, authenticated;

@@ -36,6 +36,7 @@ import type {
     Project,
     TabularCell,
     TabularReview,
+    TabularReviewRow,
     Workflow,
 } from "../shared/types";
 import { AddColumnModal } from "./AddColumnModal";
@@ -76,6 +77,7 @@ export function TRView({ reviewId, projectId }: Props) {
     const [project, setProject] = useState<Project | null>(null);
     const [cells, setCells] = useState<TabularCell[]>([]);
     const [documents, setDocuments] = useState<Document[]>([]);
+    const [rows, setRows] = useState<TabularReviewRow[]>([]);
     const [columns, setColumns] = useState<ColumnConfig[]>([]);
     const [loading, setLoading] = useState(true);
     const [generating, setGenerating] = useState(false);
@@ -161,10 +163,11 @@ export function TRView({ reviewId, projectId }: Props) {
 
     useEffect(() => {
         const fetches: Promise<unknown>[] = [
-            getTabularReview(reviewId).then(({ review, cells, documents }) => {
+            getTabularReview(reviewId).then(({ review, cells, documents, rows }) => {
                 setReview(review);
                 setCells(cells);
                 setDocuments(documents);
+                setRows(rows ?? []);
                 setColumns(review.columns_config || []);
             }),
         ];
@@ -195,7 +198,6 @@ export function TRView({ reviewId, projectId }: Props) {
         try {
             const updated = await updateTabularReview(reviewId, {
                 columns_config: nextColumns,
-                document_ids: documents.map((document) => document.id),
             });
             setReview(updated);
             setColumns(updated.columns_config || nextColumns);
@@ -218,23 +220,11 @@ export function TRView({ reviewId, projectId }: Props) {
             document_ids: allIds,
             columns_config: columns,
         });
-        setDocuments((prev) => [...prev, ...toAdd]);
-        if (columns.length > 0) {
-            setCells((prev) => [
-                ...prev,
-                ...toAdd.flatMap((doc) =>
-                    columns.map((col) => ({
-                        id: `new-${doc.id}-${col.index}`,
-                        review_id: reviewId,
-                        document_id: doc.id,
-                        column_index: col.index,
-                        content: null,
-                        status: "pending" as const,
-                        created_at: new Date().toISOString(),
-                    })),
-                ),
-            ]);
-        }
+        const refreshed = await getTabularReview(reviewId);
+        setReview(refreshed.review);
+        setCells(refreshed.cells);
+        setDocuments(refreshed.documents);
+        setRows(refreshed.rows ?? []);
     }
 
     function hasFilePayload(dt: DataTransfer): boolean {
@@ -264,7 +254,7 @@ export function TRView({ reviewId, projectId }: Props) {
         }
     }
 
-    async function handleRegenerateCell(docId: string, colIndex: number) {
+    async function handleRegenerateCell(rowId: string, colIndex: number) {
         if (apiKeys && !isModelAvailable(tabularModel, apiKeys)) {
             setApiKeyModalProvider(getModelProvider(tabularModel));
             return;
@@ -272,7 +262,8 @@ export function TRView({ reviewId, projectId }: Props) {
 
         setCells((prev) =>
             prev.map((c) =>
-                c.document_id === docId && c.column_index === colIndex
+                (c.row_id ?? c.document_id) === rowId &&
+                c.column_index === colIndex
                     ? { ...c, status: "generating" as const, content: null }
                     : c,
             ),
@@ -285,12 +276,13 @@ export function TRView({ reviewId, projectId }: Props) {
         try {
             const result = await regenerateTabularCell(
                 reviewId,
-                docId,
+                rowId,
                 colIndex,
             );
             setCells((prev) =>
                 prev.map((c) =>
-                    c.document_id === docId && c.column_index === colIndex
+                    (c.row_id ?? c.document_id) === rowId &&
+                    c.column_index === colIndex
                         ? { ...c, status: "done" as const, content: result }
                         : c,
                 ),
@@ -304,7 +296,8 @@ export function TRView({ reviewId, projectId }: Props) {
             console.error("Regeneration failed", err);
             setCells((prev) =>
                 prev.map((c) =>
-                    c.document_id === docId && c.column_index === colIndex
+                    (c.row_id ?? c.document_id) === rowId &&
+                    c.column_index === colIndex
                         ? { ...c, status: "error" as const }
                         : c,
                 ),
@@ -348,11 +341,16 @@ export function TRView({ reviewId, projectId }: Props) {
 
             // Optimistically set empty/pending/error cells to generating (skip done cells)
             setCells((prev) =>
-                documents.flatMap((doc) =>
+                (rows.length
+                    ? rows
+                    : documents.map((document) => ({
+                          id: document.id,
+                          document_id: document.id,
+                      }))).flatMap((row) =>
                     columns.map((col) => {
                         const existing = prev.find(
                             (c) =>
-                                c.document_id === doc.id &&
+                                (c.row_id ?? c.document_id) === row.id &&
                                 c.column_index === col.index,
                         );
                         if (existing?.status === "done" && existing?.content) {
@@ -365,9 +363,10 @@ export function TRView({ reviewId, projectId }: Props) {
                                   content: null,
                               }
                             : {
-                                  id: `${doc.id}-${col.index}`,
+                                  id: `${row.id}-${col.index}`,
                                   review_id: reviewId,
-                                  document_id: doc.id,
+                                  row_id: row.id,
+                                  document_id: row.document_id,
                                   column_index: col.index,
                                   content: null,
                                   status: "generating" as const,
@@ -397,7 +396,9 @@ export function TRView({ reviewId, projectId }: Props) {
                         if (data.type === "cell_update") {
                             setCells((prev) =>
                                 prev.map((c) =>
-                                    c.document_id === data.document_id &&
+                                    ((data.row_id && c.row_id === data.row_id) ||
+                                        (!data.row_id &&
+                                            c.document_id === data.document_id)) &&
                                     c.column_index === data.column_index
                                         ? {
                                               ...c,
@@ -429,31 +430,37 @@ export function TRView({ reviewId, projectId }: Props) {
         setColumns(newCols);
         setCells((prev) => [
             ...prev,
-            ...documents
-                .filter((doc) =>
+            ...(rows.length
+                ? rows
+                : documents.map((document) => ({
+                      id: document.id,
+                      document_id: document.id,
+                  })))
+                .filter((row) =>
                     normalizedColumns.some(
                         (column) =>
                             !prev.some(
                                 (cell) =>
-                                    cell.document_id === doc.id &&
+                                    (cell.row_id ?? cell.document_id) === row.id &&
                                     cell.column_index === column.index,
                             ),
                     ),
                 )
-                .flatMap((doc) =>
+                .flatMap((row) =>
                     normalizedColumns
                         .filter(
                             (column) =>
                                 !prev.some(
                                     (cell) =>
-                                        cell.document_id === doc.id &&
+                                        (cell.row_id ?? cell.document_id) === row.id &&
                                         cell.column_index === column.index,
                                 ),
                         )
                         .map((column) => ({
-                            id: `new-${doc.id}-${column.index}`,
+                            id: `new-${row.id}-${column.index}`,
                             review_id: reviewId,
-                            document_id: doc.id,
+                            row_id: row.id,
+                            document_id: row.document_id,
                             column_index: column.index,
                             content: null,
                             status: "pending" as const,
@@ -517,14 +524,24 @@ export function TRView({ reviewId, projectId }: Props) {
     }
 
     async function handleDeleteDocuments() {
-        const idsToDelete = [...selectedDocIds];
-        if (idsToDelete.length === 0) return;
+        const selectedRowIds = [...selectedDocIds];
+        if (selectedRowIds.length === 0) return;
+        const idsToDelete = rows.length
+            ? rows
+                  .filter((row) => selectedRowIds.includes(row.id))
+                  .flatMap((row) => row.source_document_ids ?? [])
+            : selectedRowIds;
         const previousDocuments = documents;
         const previousCells = cells;
+        const previousRows = rows;
         const remaining = documents.filter((d) => !idsToDelete.includes(d.id));
         setDocuments(remaining);
+        setRows((prev) => prev.filter((row) => !selectedRowIds.includes(row.id)));
         setCells((prev) =>
-            prev.filter((c) => !idsToDelete.includes(c.document_id)),
+            prev.filter(
+                (cell) =>
+                    !selectedRowIds.includes(cell.row_id ?? cell.document_id ?? ""),
+            ),
         );
         setSelectedDocIds([]);
         setActionsOpen(false);
@@ -533,10 +550,16 @@ export function TRView({ reviewId, projectId }: Props) {
                 document_ids: remaining.map((d) => d.id),
                 columns_config: columns,
             });
+            const refreshed = await getTabularReview(reviewId);
+            setReview(refreshed.review);
+            setCells(refreshed.cells);
+            setDocuments(refreshed.documents);
+            setRows(refreshed.rows ?? []);
         } catch (err) {
             setDocuments(previousDocuments);
             setCells(previousCells);
-            setSelectedDocIds(idsToDelete);
+            setRows(previousRows);
+            setSelectedDocIds(selectedRowIds);
             console.error("Failed to delete tabular review documents", err);
         }
     }
@@ -545,7 +568,7 @@ export function TRView({ reviewId, projectId }: Props) {
         if (docIds.length === 0) return;
         setCells((prev) =>
             prev.map((c) =>
-                docIds.includes(c.document_id)
+                docIds.includes(c.row_id ?? c.document_id ?? "")
                     ? { ...c, content: null, status: "pending" }
                     : c,
             ),
@@ -561,7 +584,7 @@ export function TRView({ reviewId, projectId }: Props) {
 
     async function handleClearAllResults() {
         await clearResultsForDocuments(
-            documents.map((document) => document.id),
+            rows.length ? rows.map((row) => row.id) : documents.map((document) => document.id),
         );
     }
 
@@ -654,7 +677,9 @@ export function TRView({ reviewId, projectId }: Props) {
                 try {
                     await clearTabularCells(
                         reviewId,
-                        documents.map((document) => document.id),
+                        rows.length
+                            ? rows.map((row) => row.id)
+                            : documents.map((document) => document.id),
                     );
                 } catch (err) {
                     console.error("Failed to clear old tabular cells", err);
@@ -670,10 +695,28 @@ export function TRView({ reviewId, projectId }: Props) {
         }
     }
 
+    const tableDocuments: Document[] = rows.length
+        ? rows.map((row) => {
+              const source = documents.find((document) =>
+                  (row.source_document_ids ?? []).includes(document.id),
+              );
+              return {
+                  ...(source ?? {}),
+                  id: row.id,
+                  filename: row.label,
+              } as Document;
+          })
+        : documents;
+    const tableCells = rows.length
+        ? cells.map((cell) => ({
+              ...cell,
+              document_id: cell.row_id ?? cell.document_id,
+          }))
+        : cells;
     const q = search.toLowerCase();
     const filteredDocuments = q
-        ? documents.filter((d) => d.filename.toLowerCase().includes(q))
-        : documents;
+        ? tableDocuments.filter((d) => d.filename.toLowerCase().includes(q))
+        : tableDocuments;
 
     return (
         <div className="flex h-full overflow-hidden">
@@ -975,7 +1018,7 @@ export function TRView({ reviewId, projectId }: Props) {
                                 loading={loading}
                                 columns={columns}
                                 documents={filteredDocuments}
-                                cells={cells}
+                                cells={tableCells}
                                 highlightedCell={highlightedCell}
                                 savingColumn={savingColumn}
                                 savingColumnsConfig={savingColumnsConfig}
@@ -1017,7 +1060,7 @@ export function TRView({ reviewId, projectId }: Props) {
                             reviewTitle={review?.title ?? null}
                             projectName={project?.name ?? null}
                             columns={columns}
-                            documents={documents}
+                            documents={tableDocuments}
                             onCitationClick={handleTabularCitationClick}
                             onClose={() => {
                                 setSelectedChatId(null);
@@ -1033,8 +1076,12 @@ export function TRView({ reviewId, projectId }: Props) {
             {/* Cell detail side panel */}
             {expandedCell &&
                 (() => {
-                    const expandedDoc = documents.find(
-                        (d) => d.id === expandedCell.document_id,
+                    const expandedRow = rows.find(
+                        (row) => row.id === (expandedCell.row_id ?? expandedCell.document_id),
+                    );
+                    const expandedDoc = documents.find((document) =>
+                        (expandedRow?.source_document_ids ?? [expandedCell.document_id])
+                            .includes(document.id),
                     );
                     const expandedCol = columns.find(
                         (c) => c.index === expandedCell.column_index,
@@ -1044,7 +1091,7 @@ export function TRView({ reviewId, projectId }: Props) {
                         <TRSidePanel
                             cell={expandedCell}
                             document={expandedDoc}
-                            documents={filteredDocuments}
+                            documents={documents}
                             column={expandedCol}
                             columns={columns}
                             onClose={() => {
@@ -1052,10 +1099,18 @@ export function TRView({ reviewId, projectId }: Props) {
                                 setExpandedCellCitation(undefined);
                             }}
                             onNavigate={(documentId, columnIndex) => {
+                                const rowId =
+                                    rows.find(
+                                        (row) =>
+                                            row.id === documentId ||
+                                            (row.source_document_ids ?? []).includes(
+                                                documentId,
+                                            ),
+                                    )?.id ?? documentId;
                                 const nextCell = cells.find(
                                     (candidate) =>
-                                        candidate.document_id ===
-                                            documentId &&
+                                        (candidate.row_id ?? candidate.document_id) ===
+                                            rowId &&
                                         candidate.column_index === columnIndex,
                                 );
                                 if (nextCell) {
@@ -1065,7 +1120,7 @@ export function TRView({ reviewId, projectId }: Props) {
                             }}
                             onRegenerate={() =>
                                 handleRegenerateCell(
-                                    expandedCell.document_id,
+                                    expandedCell.row_id ?? expandedCell.document_id ?? "",
                                     expandedCell.column_index,
                                 )
                             }

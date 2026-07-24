@@ -696,6 +696,8 @@ create table if not exists public.tabular_review_rows (
 create index if not exists idx_tabular_review_rows_review
   on public.tabular_review_rows(review_id, sort_index);
 
+alter table public.tabular_review_rows enable row level security;
+
 create table if not exists public.tabular_review_row_sources (
   row_id uuid not null references public.tabular_review_rows(id) on delete cascade,
   document_id uuid not null references public.documents(id) on delete cascade,
@@ -706,6 +708,8 @@ create table if not exists public.tabular_review_row_sources (
 
 create index if not exists idx_tabular_review_row_sources_document
   on public.tabular_review_row_sources(document_id);
+
+alter table public.tabular_review_row_sources enable row level security;
 
 create table if not exists public.tabular_cells (
   id uuid primary key default gen_random_uuid(),
@@ -906,6 +910,8 @@ revoke all on public.chats from anon, authenticated;
 revoke all on public.chat_messages from anon, authenticated;
 revoke all on public.tabular_reviews from anon, authenticated;
 revoke all on public.tabular_cells from anon, authenticated;
+revoke all on public.tabular_review_rows from anon, authenticated;
+revoke all on public.tabular_review_row_sources from anon, authenticated;
 revoke all on public.tabular_review_chats from anon, authenticated;
 revoke all on public.tabular_review_chat_messages from anon, authenticated;
 revoke all on public.user_api_keys from anon, authenticated;

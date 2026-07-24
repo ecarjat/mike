@@ -142,7 +142,9 @@ export const TRTable = forwardRef<TRTableHandle, Props>(function TRTable(
 
     function getCell(docId: string, colIdx: number) {
         return cells.find(
-            (c) => c.document_id === docId && c.column_index === colIdx,
+            (c) =>
+                (c.row_id ?? c.document_id) === docId &&
+                c.column_index === colIdx,
         );
     }
 
