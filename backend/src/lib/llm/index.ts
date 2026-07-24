@@ -6,6 +6,9 @@ import type { StreamChatParams, StreamChatResult, UserApiKeys } from "./types";
 
 export * from "./types";
 export * from "./models";
+export { streamClaudeMultimodal } from "./claude";
+export { streamGeminiMultimodal } from "./gemini";
+export type { GeminiUserPart } from "./gemini";
 
 export async function streamChatWithTools(
     params: StreamChatParams,

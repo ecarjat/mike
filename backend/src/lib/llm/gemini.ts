@@ -9,6 +9,7 @@ import { createRawLlmStreamRecorder, logRawLlmStream } from "./rawStreamLog";
 
 type GeminiPart = {
   text?: string;
+  inlineData?: { mimeType: string; data: string };
   // Set by Gemini when the text content is a thought summary rather than
   // final-answer prose. Requires `thinkingConfig.includeThoughts: true`.
   thought?: boolean;
@@ -23,6 +24,8 @@ type GeminiPart = {
   // we replay the model's turn, or the API rejects the next call.
   thoughtSignature?: string;
 };
+
+export type GeminiUserPart = Pick<GeminiPart, "text" | "inlineData">;
 
 type GeminiContent = {
   role: "user" | "model";
@@ -326,6 +329,38 @@ export async function streamGemini(
     await rawStreamRecorder?.flush("error", error);
     throw error;
   }
+}
+
+/** Streams a single multimodal user turn, used for scanned-PDF extraction. */
+export async function streamGeminiMultimodal(params: {
+  model: string;
+  systemPrompt: string;
+  userParts: GeminiUserPart[];
+  apiKeys?: { gemini?: string | null };
+  callbacks?: import("./types").StreamCallbacks;
+}): Promise<{ fullText: string }> {
+  const ai = client(params.apiKeys?.gemini);
+  let fullText = "";
+  const stream = await ai.models.generateContentStream({
+    model: params.model,
+    contents: [{ role: "user", parts: params.userParts as GeminiPart[] }],
+    config: {
+      systemInstruction: params.systemPrompt,
+      thinkingConfig: { thinkingBudget: 0 },
+    },
+  });
+  for await (const chunk of stream) {
+    const parts =
+      (chunk as { candidates?: { content?: { parts?: GeminiPart[] } }[] })
+        .candidates?.[0]?.content?.parts ?? [];
+    for (const part of parts) {
+      if (part.text && !part.thought) {
+        fullText += part.text;
+        params.callbacks?.onContentDelta?.(part.text);
+      }
+    }
+  }
+  return { fullText };
 }
 
 export async function completeGeminiText(params: {

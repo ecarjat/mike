@@ -27,7 +27,10 @@ import {
 import {
     completeText,
     providerForModel,
+    streamClaudeMultimodal,
     streamChatWithTools,
+    streamGeminiMultimodal,
+    type GeminiUserPart,
     type Provider,
     type UserApiKeys,
 } from "../lib/llm";
@@ -829,6 +832,7 @@ tabularRouter.post("/:reviewId/generate", requireAuth, async (req, res) => {
             docs.map(async (doc) => {
                 const docId = doc.id as string;
                 let markdown = "";
+                let rawPdfBase64: string | undefined;
 
                 const filename =
                     (typeof doc.filename === "string" && doc.filename.trim()
@@ -851,6 +855,9 @@ tabularRouter.post("/:reviewId/generate", requireAuth, async (req, res) => {
                                 `[tabular/generate] extraction error doc=${docId}`,
                                 err,
                             );
+                        }
+                        if (!markdown.trim() && fileType === "pdf") {
+                            rawPdfBase64 = Buffer.from(buf).toString("base64");
                         }
                     }
                 }
@@ -907,6 +914,7 @@ tabularRouter.post("/:reviewId/generate", requireAuth, async (req, res) => {
                             );
                         },
                         api_keys,
+                        rawPdfBase64,
                     );
                 } catch (err) {
                     console.error(
@@ -1660,6 +1668,7 @@ async function queryTabularAllColumns(
     columns: Column[],
     onResult: (columnIndex: number, result: CellResult) => Promise<void>,
     apiKeys?: import("../lib/llm").UserApiKeys,
+    rawPdfBase64?: string,
 ): Promise<void> {
     const columnsDesc = columns
         .map((col) => {
@@ -1682,8 +1691,6 @@ Rules:
 - "reasoning": brief explanation of the extraction
 - The "summary" and "reasoning" string VALUES may use markdown (bullets, bold, italics, etc.) — escape newlines as \\n inside the JSON string. This markdown is rendered in the UI.
 - Output ONLY the JSON lines themselves. Do NOT wrap the response in markdown code fences (e.g. \`\`\`json), and do not add any preamble or summary.`;
-
-    const USER = `Document: ${filename}\n\n${documentText.slice(0, 120_000)}\n\n---\nColumns to extract:\n${columnsDesc}`;
 
     let contentBuffer = "";
     const pending: Promise<unknown>[] = [];
@@ -1715,28 +1722,66 @@ Rules:
         }
     };
 
+    const onContentDelta = (delta: string) => {
+        contentBuffer += delta;
+        let newlineIdx: number;
+        while ((newlineIdx = contentBuffer.indexOf("\n")) !== -1) {
+            const completedLine = contentBuffer.slice(0, newlineIdx);
+            contentBuffer = contentBuffer.slice(newlineIdx + 1);
+            pending.push(processLine(completedLine));
+        }
+    };
+
     try {
-        await streamChatWithTools({
-            model,
-            systemPrompt: SYSTEM,
-            messages: [{ role: "user", content: USER }],
-            tools: [],
-            apiKeys,
-            callbacks: {
-                onContentDelta: (delta) => {
-                    contentBuffer += delta;
-                    let newlineIdx: number;
-                    while ((newlineIdx = contentBuffer.indexOf("\n")) !== -1) {
-                        const completedLine = contentBuffer.slice(
-                            0,
-                            newlineIdx,
-                        );
-                        contentBuffer = contentBuffer.slice(newlineIdx + 1);
-                        pending.push(processLine(completedLine));
-                    }
+        const provider = providerForModel(model);
+        if (rawPdfBase64 && provider === "openai") {
+            for (const column of columns) {
+                await onResult(column.index, {
+                    summary: "Not processed: scanned PDFs require a Gemini or Claude model. Update your model preference in Account Settings.",
+                    flag: "grey",
+                    reasoning: "OpenAI does not support native PDF vision.",
+                });
+            }
+        } else if (rawPdfBase64 && (provider === "gemini" || provider === "claude")) {
+            const userParts: GeminiUserPart[] = [
+                {
+                    text: `Document: ${filename}\n\nColumns to extract:\n${columnsDesc}`,
                 },
-            },
-        });
+                {
+                    inlineData: {
+                        mimeType: "application/pdf",
+                        data: rawPdfBase64,
+                    },
+                },
+            ];
+            if (provider === "gemini") {
+                await streamGeminiMultimodal({
+                    model,
+                    systemPrompt: SYSTEM,
+                    userParts,
+                    apiKeys: { gemini: apiKeys?.gemini },
+                    callbacks: { onContentDelta },
+                });
+            } else {
+                await streamClaudeMultimodal({
+                    model,
+                    systemPrompt: SYSTEM,
+                    userParts,
+                    apiKeys: { claude: apiKeys?.claude },
+                    callbacks: { onContentDelta },
+                });
+            }
+        } else {
+            const user = `Document: ${filename}\n\n${documentText.slice(0, 120_000)}\n\n---\nColumns to extract:\n${columnsDesc}`;
+            await streamChatWithTools({
+                model,
+                systemPrompt: SYSTEM,
+                messages: [{ role: "user", content: user }],
+                tools: [],
+                apiKeys,
+                callbacks: { onContentDelta },
+            });
+        }
     } catch (err) {
         console.error("[queryTabularAllColumns] stream failed", safeErrorLog(err));
     }
