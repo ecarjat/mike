@@ -39,12 +39,15 @@ create index if not exists idx_tabular_cells_review_row
 insert into public.tabular_review_rows (review_id, label, row_type, document_id, sort_index)
 select distinct on (cell.review_id, cell.document_id)
   cell.review_id,
-  coalesce(document.filename, 'Untitled document'),
+  coalesce(version.filename, 'Untitled document'),
   'document',
   cell.document_id,
   row_number() over (partition by cell.review_id order by cell.document_id) - 1
 from public.tabular_cells cell
 join public.documents document on document.id = cell.document_id
+left join public.document_versions version
+  on version.id = document.current_version_id
+  and version.deleted_at is null
 where cell.row_id is null
   and not exists (
     select 1 from public.tabular_review_rows row
