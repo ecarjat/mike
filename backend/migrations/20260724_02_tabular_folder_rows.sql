@@ -36,22 +36,57 @@ create index if not exists idx_tabular_cells_review_row
   on public.tabular_cells(review_id, row_id, column_index);
 
 -- Preserve every existing document row when upgrading an active database.
-insert into public.tabular_review_rows (review_id, label, row_type, document_id, sort_index)
-select distinct on (cell.review_id, cell.document_id)
-  cell.review_id,
-  coalesce(version.filename, 'Untitled document'),
-  'document',
-  cell.document_id,
-  row_number() over (partition by cell.review_id order by cell.document_id) - 1
-from public.tabular_cells cell
-join public.documents document on document.id = cell.document_id
-left join public.document_versions version
-  on version.id = document.current_version_id
-where cell.row_id is null
-  and not exists (
-    select 1 from public.tabular_review_rows row
-    where row.review_id = cell.review_id and row.document_id = cell.document_id
+-- Older deployments stored filenames directly on documents; newer ones keep
+-- them on the active document version. Use whichever representation exists.
+do $$
+declare
+  label_expression text := '''Untitled document''';
+  version_join text := '';
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'document_versions'
+      and column_name = 'filename'
+  ) and exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'documents'
+      and column_name = 'current_version_id'
+  ) then
+    label_expression := 'coalesce(version.filename, ''Untitled document'')';
+    version_join := 'left join public.document_versions version on version.id = document.current_version_id';
+  elsif exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'documents'
+      and column_name = 'filename'
+  ) then
+    label_expression := 'coalesce(document.filename, ''Untitled document'')';
+  end if;
+
+  execute format(
+    $migration$
+      insert into public.tabular_review_rows (review_id, label, row_type, document_id, sort_index)
+      select distinct on (cell.review_id, cell.document_id)
+        cell.review_id,
+        %1$s,
+        'document',
+        cell.document_id,
+        row_number() over (partition by cell.review_id order by cell.document_id) - 1
+      from public.tabular_cells cell
+      join public.documents document on document.id = cell.document_id
+      %2$s
+      where cell.row_id is null
+        and not exists (
+          select 1 from public.tabular_review_rows row
+          where row.review_id = cell.review_id and row.document_id = cell.document_id
+        )
+    $migration$,
+    label_expression,
+    version_join
   );
+end $$;
 
 insert into public.tabular_review_row_sources (row_id, document_id)
 select row.id, row.document_id
