@@ -45,6 +45,7 @@ import { findProfileUserByEmail } from "../lib/userLookup";
 export const userRouter = Router();
 
 const MONTHLY_CREDIT_LIMIT = 999999;
+const DEFAULT_TABULAR_MAX_PAGES = 250;
 
 type UserProfileRow = {
     display_name: string | null;
@@ -54,9 +55,48 @@ type UserProfileRow = {
     tier: string;
     title_model: string | null;
     tabular_model: string;
+    tabular_max_pages: number;
     mfa_on_login: boolean | null;
     legal_research_us: boolean | null;
 };
+
+type OAuthProfileMetadata = {
+    displayName?: string | null;
+    organisation?: string | null;
+};
+
+function firstString(...values: unknown[]): string | null {
+    for (const value of values) {
+        if (typeof value !== "string") continue;
+        const trimmed = value.trim();
+        if (trimmed) return trimmed;
+    }
+    return null;
+}
+
+function profileMetadataFromOAuth(
+    metadata: unknown,
+    email: string,
+): OAuthProfileMetadata {
+    const raw =
+        metadata && typeof metadata === "object" && !Array.isArray(metadata)
+            ? (metadata as Record<string, unknown>)
+            : {};
+    return {
+        displayName: firstString(
+            raw.full_name,
+            raw.name,
+            raw.display_name,
+            raw.user_name,
+        ),
+        organisation: firstString(
+            raw.organization,
+            raw.organisation,
+            raw.company,
+            email.endsWith("@kairosvista.com") ? "KairosVista" : null,
+        ),
+    };
+}
 
 function errorMessage(error: unknown): string {
     if (error instanceof Error && error.message) return error.message;
@@ -161,7 +201,7 @@ function mcpOAuthPopupCsp(nonce: string) {
 }
 
 const PROFILE_SELECT =
-    "display_name, organisation, message_credits_used, credits_reset_date, tier, title_model, tabular_model, mfa_on_login, legal_research_us";
+    "display_name, organisation, message_credits_used, credits_reset_date, tier, title_model, tabular_model, tabular_max_pages, mfa_on_login, legal_research_us";
 const PROFILE_SELECT_NO_LEGAL =
     "display_name, organisation, message_credits_used, credits_reset_date, tier, title_model, tabular_model, mfa_on_login";
 const LEGACY_PROFILE_SELECT =
@@ -202,6 +242,11 @@ async function selectProfile(
         const row = legacy.data as Record<string, unknown>;
         if (!("legal_research_us" in row)) {
             Object.assign(row, { legal_research_us: true });
+        }
+        if (!("tabular_max_pages" in row)) {
+            Object.assign(row, {
+                tabular_max_pages: DEFAULT_TABULAR_MAX_PAGES,
+            });
         }
     }
     return legacy;
@@ -292,6 +337,7 @@ function serializeProfile(row: UserProfileRow, apiKeyStatus?: ApiKeyStatus) {
         tier: row.tier || "Free",
         titleModel: resolveModel(row.title_model, titleFallback),
         tabularModel: resolveModel(row.tabular_model, DEFAULT_TABULAR_MODEL),
+        tabularMaxPages: row.tabular_max_pages ?? DEFAULT_TABULAR_MAX_PAGES,
         mfaOnLogin: row.mfa_on_login === true,
         legalResearchUs: row.legal_research_us !== false,
         ...(apiKeyStatus ? { apiKeyStatus } : {}),
@@ -306,6 +352,7 @@ function validateProfilePayload(body: unknown):
               organisation?: string | null;
               title_model?: string;
               tabular_model?: string;
+              tabular_max_pages?: number;
               legal_research_us?: boolean;
               updated_at: string;
           };
@@ -321,6 +368,7 @@ function validateProfilePayload(body: unknown):
         "organisation",
         "titleModel",
         "tabularModel",
+        "tabularMaxPages",
         "legalResearchUs",
     ]);
     const invalidField = Object.keys(raw).find(
@@ -338,6 +386,7 @@ function validateProfilePayload(body: unknown):
         organisation?: string | null;
         title_model?: string;
         tabular_model?: string;
+        tabular_max_pages?: number;
         legal_research_us?: boolean;
         updated_at: string;
     } = { updated_at: new Date().toISOString() };
@@ -371,6 +420,17 @@ function validateProfilePayload(body: unknown):
             return { ok: false, detail: "Unsupported tabularModel" };
         }
         update.tabular_model = resolved;
+    }
+
+    if ("tabularMaxPages" in raw) {
+        const value = Number(raw.tabularMaxPages);
+        if (!Number.isInteger(value) || value < 10 || value > 2000) {
+            return {
+                ok: false,
+                detail: "tabularMaxPages must be an integer between 10 and 2000",
+            };
+        }
+        update.tabular_max_pages = value;
     }
 
     if ("titleModel" in raw) {
@@ -437,20 +497,70 @@ async function userHasVerifiedTotpFactor(
 async function ensureProfileRow(
     db: ReturnType<typeof createServerSupabase>,
     userId: string,
+    defaults: OAuthProfileMetadata = {},
 ) {
     const { error } = await db
         .from("user_profiles")
         .upsert(
-            { user_id: userId },
+            {
+                user_id: userId,
+                ...(defaults.displayName && {
+                    display_name: defaults.displayName,
+                }),
+                ...(defaults.organisation && {
+                    organisation: defaults.organisation,
+                }),
+            },
             { onConflict: "user_id", ignoreDuplicates: true },
         );
     return error;
 }
 
+async function backfillBlankProfileFields(
+    db: ReturnType<typeof createServerSupabase>,
+    userId: string,
+    row: UserProfileRow,
+    defaults: OAuthProfileMetadata,
+): Promise<{ data: UserProfileRow; error: Error | null }> {
+    const update: {
+        display_name?: string;
+        organisation?: string;
+        updated_at: string;
+    } = { updated_at: new Date().toISOString() };
+    if (!row.display_name && defaults.displayName) {
+        update.display_name = defaults.displayName;
+    }
+    if (!row.organisation && defaults.organisation) {
+        update.organisation = defaults.organisation;
+    }
+    if (!update.display_name && !update.organisation) {
+        return { data: row, error: null };
+    }
+
+    const { error: updateError } = await db
+        .from("user_profiles")
+        .update(update)
+        .eq("user_id", userId);
+    if (updateError) return { data: row, error: updateError };
+
+    const refreshed = await selectProfile(db, userId, "single");
+    if (refreshed.error || !refreshed.data) {
+        return {
+            data: row,
+            error: refreshed.error ?? new Error("Profile not found"),
+        };
+    }
+    return { data: refreshed.data as UserProfileRow, error: null };
+}
+
 async function loadProfile(
     db: ReturnType<typeof createServerSupabase>,
     userId: string,
-    options: { repairMissing?: boolean; apiKeyStatus?: ApiKeyStatus } = {},
+    options: {
+        repairMissing?: boolean;
+        apiKeyStatus?: ApiKeyStatus;
+        defaults?: OAuthProfileMetadata;
+    } = {},
 ) {
     let { data, error } = await selectProfile(db, userId, "maybe");
 
@@ -460,7 +570,11 @@ async function loadProfile(
             return { data: null, error: new Error("Profile not found") };
         }
 
-        const ensureError = await ensureProfileRow(db, userId);
+        const ensureError = await ensureProfileRow(
+            db,
+            userId,
+            options.defaults,
+        );
         if (ensureError) return { data: null, error: ensureError };
 
         const created = await selectProfile(db, userId, "single");
@@ -469,6 +583,14 @@ async function loadProfile(
     }
 
     let row = data as UserProfileRow;
+    const backfilled = await backfillBlankProfileFields(
+        db,
+        userId,
+        row,
+        options.defaults ?? {},
+    );
+    if (backfilled.error) return { data: null, error: backfilled.error };
+    row = backfilled.data;
     if (
         row.credits_reset_date &&
         new Date() > new Date(row.credits_reset_date)
@@ -500,8 +622,12 @@ async function loadProfile(
 // POST /user/profile
 userRouter.post("/profile", requireAuth, async (_req, res) => {
     const userId = res.locals.userId as string;
+    const defaults = profileMetadataFromOAuth(
+        res.locals.userMetadata,
+        res.locals.userEmail as string,
+    );
     const db = createServerSupabase();
-    const error = await ensureProfileRow(db, userId);
+    const error = await ensureProfileRow(db, userId, defaults);
     if (error) return void res.status(500).json({ detail: error.message });
     res.json({ ok: true });
 });
@@ -525,11 +651,16 @@ userRouter.get("/lookup", requireAuth, async (req, res) => {
 // GET /user/profile
 userRouter.get("/profile", requireAuth, async (_req, res) => {
     const userId = res.locals.userId as string;
+    const defaults = profileMetadataFromOAuth(
+        res.locals.userMetadata,
+        res.locals.userEmail as string,
+    );
     const db = createServerSupabase();
     const apiKeyStatus = await getUserApiKeyStatus(userId, db);
     const { data, error } = await loadProfile(db, userId, {
         repairMissing: true,
         apiKeyStatus,
+        defaults,
     });
     if (error) return void res.status(500).json({ detail: error.message });
     res.json({ ...data, apiKeyStatus });

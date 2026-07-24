@@ -29,6 +29,7 @@ interface UserProfile {
     tier: string;
     titleModel: string;
     tabularModel: string;
+    tabularMaxPages: number;
     mfaOnLogin: boolean;
     legalResearchUs: boolean;
     apiKeys: ApiKeyState;
@@ -43,6 +44,7 @@ interface UserProfileContextType {
         field: "titleModel" | "tabularModel",
         value: string,
     ) => Promise<boolean>;
+    updateTabularMaxPages: (value: number) => Promise<boolean>;
     updateMfaOnLogin: (enabled: boolean) => Promise<boolean>;
     updateLegalResearchUs: (enabled: boolean) => Promise<boolean>;
     updateApiKey: (
@@ -119,6 +121,7 @@ export function UserProfileProvider({ children }: { children: ReactNode }) {
                 tier: "Free",
                 titleModel: "gemini-3.1-flash-lite-preview",
                 tabularModel: "gemini-3-flash-preview",
+                tabularMaxPages: 250,
                 mfaOnLogin: false,
                 legalResearchUs: true,
                 apiKeys: emptyApiKeys(),
@@ -212,6 +215,22 @@ export function UserProfileProvider({ children }: { children: ReactNode }) {
         [user],
     );
 
+    const updateTabularMaxPages = useCallback(
+        async (tabularMaxPages: number): Promise<boolean> => {
+            if (!user) return false;
+            try {
+                const updated = await updateUserProfile({ tabularMaxPages });
+                setProfile((prev) =>
+                    prev ? { ...prev, ...toProfile(updated) } : null,
+                );
+                return true;
+            } catch {
+                return false;
+            }
+        },
+        [user],
+    );
+
     const updateLegalResearchUs = useCallback(
         async (enabled: boolean): Promise<boolean> => {
             if (!user) return false;
@@ -289,6 +308,7 @@ export function UserProfileProvider({ children }: { children: ReactNode }) {
                 updateDisplayName,
                 updateOrganisation,
                 updateModelPreference,
+                updateTabularMaxPages,
                 updateMfaOnLogin,
                 updateLegalResearchUs,
                 updateApiKey,

@@ -144,6 +144,7 @@ export async function requireAuth(
 
   res.locals.userId = data.user.id;
   res.locals.userEmail = userEmail;
+  res.locals.userMetadata = data.user.user_metadata ?? {};
   res.locals.token = token;
   const syncError = await syncProfileEmail(
     admin,

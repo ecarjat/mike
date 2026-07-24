@@ -32,7 +32,8 @@ import { AccountSection } from "../AccountSection";
 type ModelPreferenceField = "titleModel" | "tabularModel";
 
 export default function ModelPreferencesPage() {
-    const { profile, updateModelPreference } = useUserProfile();
+    const { profile, updateModelPreference, updateTabularMaxPages } =
+        useUserProfile();
     const [savingField, setSavingField] = useState<ModelPreferenceField | null>(
         null,
     );
@@ -42,6 +43,9 @@ export default function ModelPreferencesPage() {
     const [optimisticValues, setOptimisticValues] = useState<
         Partial<Record<ModelPreferenceField, string>>
     >({});
+    const [maxPagesDraft, setMaxPagesDraft] = useState("");
+    const [savingMaxPages, setSavingMaxPages] = useState(false);
+    const [savedMaxPages, setSavedMaxPages] = useState(false);
     const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     useEffect(() => {
@@ -49,6 +53,12 @@ export default function ModelPreferencesPage() {
             if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
         };
     }, []);
+
+    useEffect(() => {
+        if (profile?.tabularMaxPages != null) {
+            setMaxPagesDraft(String(profile.tabularMaxPages));
+        }
+    }, [profile?.tabularMaxPages]);
 
     const handleModelChange = async (
         field: ModelPreferenceField,
@@ -71,6 +81,25 @@ export default function ModelPreferencesPage() {
                 delete next[field];
                 return next;
             });
+        }
+    };
+
+    const parsedMaxPages = Number(maxPagesDraft);
+    const maxPagesValid =
+        Number.isInteger(parsedMaxPages) &&
+        parsedMaxPages >= 10 &&
+        parsedMaxPages <= 2000;
+    const maxPagesDirty = maxPagesValid &&
+        parsedMaxPages !== (profile?.tabularMaxPages ?? 250);
+
+    const handleMaxPagesSave = async () => {
+        if (!maxPagesValid) return;
+        setSavingMaxPages(true);
+        const ok = await updateTabularMaxPages(parsedMaxPages);
+        setSavingMaxPages(false);
+        if (ok) {
+            setSavedMaxPages(true);
+            setTimeout(() => setSavedMaxPages(false), 1600);
         }
     };
 
@@ -123,6 +152,40 @@ export default function ModelPreferencesPage() {
                         isSaved={savedField === "tabularModel"}
                         onChange={(id) => handleModelChange("tabularModel", id)}
                     />
+                </div>
+                <div className="mx-4 h-px bg-gray-200" />
+                <div className="px-4 py-5">
+                    <label className="text-sm font-medium text-gray-700 block mb-2">
+                        Max pages per grouped row
+                    </label>
+                    <p className="text-xs text-gray-400 mb-2">
+                        Rows above this page count are skipped. Choose a value from 10 to 2,000.
+                    </p>
+                    <div className="flex max-w-xs gap-2">
+                        <input
+                            type="number"
+                            min={10}
+                            max={2000}
+                            value={maxPagesDraft}
+                            onChange={(event) => {
+                                setMaxPagesDraft(event.target.value);
+                                setSavedMaxPages(false);
+                            }}
+                            className={`h-9 w-28 px-3 text-sm ${accountGlassInputClassName}`}
+                        />
+                        <button
+                            type="button"
+                            onClick={handleMaxPagesSave}
+                            disabled={!maxPagesDirty || savingMaxPages || savedMaxPages}
+                            className="rounded-lg bg-gray-900 px-3 text-sm text-white disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            {savingMaxPages
+                                ? "Saving…"
+                                : savedMaxPages
+                                  ? "Saved"
+                                  : "Save"}
+                        </button>
+                    </div>
                 </div>
             </AccountSection>
         </div>

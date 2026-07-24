@@ -229,6 +229,7 @@ export interface UserProfile {
     tier: string;
     titleModel: string;
     tabularModel: string;
+    tabularMaxPages: number;
     mfaOnLogin: boolean;
     legalResearchUs: boolean;
     apiKeyStatus: ApiKeyStatus;
@@ -257,6 +258,7 @@ export async function updateUserProfile(payload: {
     organisation?: string | null;
     titleModel?: string;
     tabularModel?: string;
+    tabularMaxPages?: number;
     legalResearchUs?: boolean;
 }): Promise<UserProfile> {
     return apiRequest<UserProfile>("/user/profile", {
