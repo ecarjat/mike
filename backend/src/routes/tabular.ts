@@ -89,6 +89,7 @@ type SourceDocument = {
     filename: string;
     file_type: string | null;
     folder_id?: string | null;
+    current_version_id?: string | null;
     created_at?: string | null;
 };
 type SupabaseDb = ReturnType<typeof createServerSupabase>;
@@ -121,12 +122,15 @@ async function fetchSourceDocuments(
     documentIds: string[],
 ): Promise<SourceDocument[]> {
     if (documentIds.length === 0) return [];
-    const { data } = await db
+    const { data, error } = await db
         .from("documents")
-        .select("id, filename, file_type, folder_id, created_at")
+        .select("id, folder_id, current_version_id, created_at")
         .in("id", documentIds);
+    if (error) throw new Error(error.message);
+    const documents = (data ?? []) as SourceDocument[];
+    await attachActiveVersionPaths(db, documents);
     const position = new Map(documentIds.map((id, index) => [id, index]));
-    return ((data ?? []) as SourceDocument[]).sort(
+    return documents.sort(
         (a, b) => (position.get(a.id) ?? 0) - (position.get(b.id) ?? 0),
     );
 }
@@ -293,6 +297,40 @@ async function loadReviewRows(
     }));
 }
 
+/**
+ * Folder grouping was introduced after some reviews had already been created.
+ * Rebuild the derived rows/cells once for those legacy reviews so generation
+ * has actual row inputs rather than completing an empty stream.
+ */
+async function ensureFolderReviewRows(
+    db: SupabaseDb,
+    reviewId: string,
+    review: Record<string, unknown>,
+): Promise<ReviewRow[]> {
+    const rows = await loadReviewRows(db, reviewId);
+    if (rows.length || normalizeGrouping(review.document_grouping) !== "folder") {
+        return rows;
+    }
+
+    const documentIds = Array.isArray(review.document_ids)
+        ? distinctStrings(review.document_ids)
+        : [];
+    const columns = Array.isArray(review.columns_config)
+        ? (review.columns_config as Column[])
+        : [];
+    if (!documentIds.length || !columns.length) return rows;
+
+    await createRowsForReview(
+        db,
+        reviewId,
+        typeof review.project_id === "string" ? review.project_id : null,
+        documentIds,
+        columns,
+        "folder",
+    );
+    return loadReviewRows(db, reviewId);
+}
+
 async function loadGroupedRowContent(
     documents: SourceDocument[],
     db: SupabaseDb,
@@ -333,7 +371,7 @@ async function generateFolderGroupedReview(params: {
     columns: Column[];
 }) {
     const { reviewId, review, userId, db, res, columns } = params;
-    const rows = await loadReviewRows(db, reviewId);
+    const rows = await ensureFolderReviewRows(db, reviewId, review);
     const sourceIds = [
         ...new Set(rows.flatMap((row) => row.source_document_ids ?? [])),
     ];
@@ -671,11 +709,11 @@ tabularRouter.get("/:reviewId", requireAuth, async (req, res) => {
     if (!access.ok)
         return void res.status(404).json({ detail: "Review not found" });
 
+    const rows = await ensureFolderReviewRows(db, reviewId, review);
     const { data: cells } = await db
         .from("tabular_cells")
         .select("*")
         .eq("review_id", reviewId);
-    const rows = await loadReviewRows(db, reviewId);
     const cellDocIds = [...new Set((cells ?? []).map((c) => c.document_id))];
     const rowDocIds = rows.flatMap(
         (row) => row.source_document_ids ?? [],
