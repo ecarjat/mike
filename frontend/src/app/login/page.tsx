@@ -59,6 +59,30 @@ export default function LoginPage() {
         }
     };
 
+    const handleGoogleLogin = async () => {
+        setLoading(true);
+        setError(null);
+
+        try {
+            const { error } = await supabase.auth.signInWithOAuth({
+                provider: "google",
+                options: {
+                    redirectTo: `${window.location.origin}/assistant`,
+                    queryParams: { hd: "kairosvista.com" },
+                },
+            });
+
+            if (error) throw error;
+        } catch (error: unknown) {
+            setError(
+                error instanceof Error
+                    ? error.message
+                    : "An error occurred during Google login",
+            );
+            setLoading(false);
+        }
+    };
+
     return (
         <div className="min-h-dvh bg-gray-50/80 flex items-start justify-center px-6 pt-32 md:pt-40 pb-10 relative">
             <div className="absolute top-4 md:top-8 left-1/2 -translate-x-1/2">
@@ -83,7 +107,22 @@ export default function LoginPage() {
                             </Link>
                         </div>
                     </div>
-                    <form onSubmit={handleLogin} className="space-y-4">
+                    <div className="space-y-4">
+                        <Button
+                            type="button"
+                            disabled={loading}
+                            onClick={handleGoogleLogin}
+                            className="w-full bg-black hover:bg-gray-900 text-white"
+                        >
+                            Continue with Google
+                        </Button>
+                        <div className="flex items-center gap-3">
+                            <div className="h-px flex-1 bg-gray-200" />
+                            <span className="text-xs text-gray-500">or</span>
+                            <div className="h-px flex-1 bg-gray-200" />
+                        </div>
+                    </div>
+                    <form onSubmit={handleLogin} className="mt-4 space-y-4">
                         <div>
                             <label
                                 htmlFor="email"
@@ -135,6 +174,9 @@ export default function LoginPage() {
                         </Button>
                     </form>
                 </div>
+                <p className="text-center text-xs text-gray-500">
+                    KairosVista authorized personnel only.
+                </p>
             </div>
         </div>
     );

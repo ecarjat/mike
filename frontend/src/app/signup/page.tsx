@@ -99,6 +99,30 @@ export default function SignupPage() {
         }
     };
 
+    const handleGoogleSignup = async () => {
+        setLoading(true);
+        setError(null);
+
+        try {
+            const { error } = await supabase.auth.signInWithOAuth({
+                provider: "google",
+                options: {
+                    redirectTo: `${window.location.origin}/assistant`,
+                    queryParams: { hd: "kairosvista.com" },
+                },
+            });
+
+            if (error) throw error;
+        } catch (error: unknown) {
+            setError(
+                error instanceof Error
+                    ? error.message
+                    : "An error occurred during Google signup",
+            );
+            setLoading(false);
+        }
+    };
+
     // Success View
     if (success) {
         return (
@@ -150,7 +174,23 @@ export default function SignupPage() {
                         </div>
                     </div>
 
-                    <form onSubmit={handleSignup} className="space-y-4">
+                    <div className="space-y-4">
+                        <Button
+                            type="button"
+                            disabled={loading}
+                            onClick={handleGoogleSignup}
+                            className="w-full bg-black hover:bg-gray-900 text-white"
+                        >
+                            Continue with Google
+                        </Button>
+                        <div className="flex items-center gap-3">
+                            <div className="h-px flex-1 bg-gray-200" />
+                            <span className="text-xs text-gray-500">or</span>
+                            <div className="h-px flex-1 bg-gray-200" />
+                        </div>
+                    </div>
+
+                    <form onSubmit={handleSignup} className="mt-4 space-y-4">
                         <div>
                             <label
                                 htmlFor="name"
@@ -286,6 +326,9 @@ export default function SignupPage() {
                         </Link>
                     </div>
                 </div>
+                <p className="text-center text-xs text-gray-500">
+                    KairosVista authorized personnel only.
+                </p>
             </div>
         </div>
     );

@@ -7,6 +7,26 @@ const devLog = (...args: Parameters<typeof console.log>) => {
   if (isDev) console.log(...args);
 };
 
+function parseCsvEnv(name: string): string[] {
+  return (process.env[name] ?? "")
+    .split(",")
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function isAllowedEmail(email: string): boolean {
+  const allowedEmails = parseCsvEnv("AUTH_ALLOWED_EMAILS");
+  const allowedDomains = parseCsvEnv("AUTH_ALLOWED_EMAIL_DOMAINS").map(
+    (domain) => domain.replace(/^@/, ""),
+  );
+
+  if (allowedEmails.length === 0 && allowedDomains.length === 0) return true;
+  if (allowedEmails.includes(email)) return true;
+
+  const domain = email.split("@")[1] ?? "";
+  return allowedDomains.includes(domain);
+}
+
 function summarizeMfaFactors(
   factors: Array<{
     factor_type?: string;
@@ -116,8 +136,14 @@ export async function requireAuth(
     return;
   }
 
+  const userEmail = data.user.email?.toLowerCase() ?? "";
+  if (!isAllowedEmail(userEmail)) {
+    res.status(403).json({ detail: "User is not authorized" });
+    return;
+  }
+
   res.locals.userId = data.user.id;
-  res.locals.userEmail = data.user.email?.toLowerCase() ?? "";
+  res.locals.userEmail = userEmail;
   res.locals.token = token;
   const syncError = await syncProfileEmail(
     admin,
