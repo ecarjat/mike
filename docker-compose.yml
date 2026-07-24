@@ -22,6 +22,10 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      # Development runs Next directly from the bind-mounted source. Building
+      # the production image here would require public Supabase values before
+      # frontend/.env.local is loaded as a runtime env file.
+      target: deps
     container_name: mike-frontend
     env_file:
       - path: ./frontend/.env.local
