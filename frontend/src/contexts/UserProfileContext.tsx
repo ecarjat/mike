@@ -27,6 +27,7 @@ interface UserProfile {
     tier: string;
     tabularModel: string;
     tabularMaxPages: number;
+    lastOcrLanguage: string;
     apiKeys: ApiKeyState;
 }
 
@@ -76,6 +77,7 @@ function toProfile(data: ApiUserProfile): UserProfile {
 
     return {
         ...profile,
+        lastOcrLanguage: data.lastOcrLanguage ?? "eng",
         apiKeys,
     };
 }
@@ -104,6 +106,7 @@ export function UserProfileProvider({ children }: { children: ReactNode }) {
                 tier: "Free",
                 tabularModel: "gemini-3-flash-preview",
                 tabularMaxPages: 250,
+                lastOcrLanguage: "eng",
                 apiKeys: emptyApiKeys(),
             });
         } finally {

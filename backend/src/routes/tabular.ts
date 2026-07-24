@@ -70,6 +70,8 @@ type SourceDocument = {
     folder_id?: string | null;
     page_count?: number | null;
     created_at?: string | null;
+    ocr_text?: string | null;
+    ocr_status?: string | null;
 };
 type SupabaseDb = ReturnType<typeof createServerSupabase>;
 
@@ -124,7 +126,7 @@ async function fetchSourceDocuments(
     if (documentIds.length === 0) return [];
     const { data } = await db
         .from("documents")
-        .select("id, filename, file_type, folder_id, page_count, created_at")
+        .select("id, filename, file_type, folder_id, page_count, created_at, ocr_text, ocr_status")
         .in("id", documentIds);
     const docs = (data ?? []) as SourceDocument[];
     const position = new Map(documentIds.map((id, index) => [id, index]));
@@ -311,6 +313,27 @@ async function loadSourceTexts(
 ): Promise<SourceText[]> {
     return Promise.all(
         docs.map(async (doc) => {
+            // Priority 1: stored OCR text — skip all extraction
+            if (doc.ocr_text) {
+                return {
+                    documentId: doc.id,
+                    filename: doc.filename,
+                    text: doc.ocr_text,
+                };
+            }
+
+            // Priority 3: OCR is still running — return a soft warning
+            if (
+                doc.file_type === "pdf" &&
+                (doc.ocr_status === "pending" || doc.ocr_status === "processing")
+            ) {
+                return {
+                    documentId: doc.id,
+                    filename: doc.filename,
+                    text: "OCR is still running for this document, please try again shortly.",
+                };
+            }
+
             let markdown = "";
             let rawPdfBase64: string | undefined;
             const active = await loadActiveVersion(doc.id, db);
@@ -328,9 +351,7 @@ async function loadSourceTexts(
                             err,
                         );
                     }
-                    // If the PDF yielded no text it is likely a scanned image.
-                    // Keep the raw bytes so queryGeminiAllColumns can pass them
-                    // as native inline data for vision-based extraction.
+                    // Priority 4: scanned PDF — fall back to LLM vision path
                     if (!markdown.trim() && doc.file_type === "pdf") {
                         rawPdfBase64 = Buffer.from(buf).toString("base64");
                     }

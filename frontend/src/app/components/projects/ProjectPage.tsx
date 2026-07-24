@@ -67,6 +67,7 @@ import { UploadNewVersionModal } from "@/app/components/shared/UploadNewVersionM
 import { DocViewModal } from "@/app/components/shared/DocViewModal";
 import { AddNewTRModal } from "@/app/components/tabular/AddNewTRModal";
 import { useChatHistoryContext } from "@/app/contexts/ChatHistoryContext";
+import { OcrBadge } from "@/app/components/shared/OcrBadge";
 
 interface Props {
     projectId: string;
@@ -412,9 +413,10 @@ export function ProjectPage({ projectId, initialTab = "documents" }: Props) {
         doc: MikeDocument,
         file: File,
         displayName: string,
+        ocrLanguage?: string,
     ) {
         try {
-            await uploadDocumentVersion(doc.id, file, displayName);
+            await uploadDocumentVersion(doc.id, file, displayName, ocrLanguage);
             // Refresh project so doc.latest_version_number and filename advance.
             const updated = await getProject(projectId);
             setProject(updated);
@@ -515,6 +517,27 @@ export function ProjectPage({ projectId, initialTab = "documents" }: Props) {
             })
             .finally(() => setLoading(false));
     }, [projectId]);
+
+    // Poll for OCR status updates while any document is still being scanned.
+    useEffect(() => {
+        const hasPending = (project?.documents ?? []).some(
+            (d) => d.ocr_status === "pending" || d.ocr_status === "processing",
+        );
+        if (!hasPending) return;
+        const id = setInterval(async () => {
+            try {
+                const updated = await getProject(projectId);
+                setProject(updated);
+                const stillPending = (updated.documents ?? []).some(
+                    (d) => d.ocr_status === "pending" || d.ocr_status === "processing",
+                );
+                if (!stillPending) clearInterval(id);
+            } catch {
+                // network blip — keep polling
+            }
+        }, 5000);
+        return () => clearInterval(id);
+    }, [project, projectId]);
 
     // Reset selection and close dropdowns when tab changes
     useEffect(() => {
@@ -988,7 +1011,7 @@ export function ProjectPage({ projectId, initialTab = "documents" }: Props) {
                                     />
                                 </div>
                                 <div className={`sticky left-8 z-[60] ${NAME_COL_W} p-2 ${rowBg} group-hover:bg-gray-50`} style={treeNameCellStyle(depth)}>
-                                <div className="flex items-center gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
                                     {isProcessing ? (
                                         <Loader2 className="h-4 w-4 animate-spin text-gray-400 shrink-0" />
                                     ) : isError ? (
@@ -997,6 +1020,7 @@ export function ProjectPage({ projectId, initialTab = "documents" }: Props) {
                                         <DocIcon fileType={doc.file_type} />
                                     )}
                                     <span className="text-sm text-gray-800 truncate">{doc.filename}</span>
+                                    <OcrBadge status={doc.ocr_status} pagesDone={doc.ocr_pages_done} pageCount={doc.page_count} />
                                 </div>
                                 </div>
                                 <div className="ml-auto w-20 shrink-0 text-xs text-gray-500 uppercase truncate">
@@ -1490,9 +1514,10 @@ export function ProjectPage({ projectId, initialTab = "documents" }: Props) {
                                                         />
                                                     </div>
                                                     <div className={`sticky left-8 z-[60] ${NAME_COL_W} p-2 ${selectedDocIds.includes(doc.id) ? "bg-gray-50" : "bg-white"} group-hover:bg-gray-50`}>
-                                                    <div className="flex items-center gap-2">
+                                                    <div className="flex items-center gap-2 min-w-0">
                                                         {isProcessing ? <Loader2 className="h-4 w-4 animate-spin text-gray-400 shrink-0" /> : isError ? <AlertCircle className="h-4 w-4 text-red-500 shrink-0" /> : <DocIcon fileType={doc.file_type} />}
                                                         <span className="text-sm text-gray-800 truncate">{doc.filename}</span>
+                                                        <OcrBadge status={doc.ocr_status} pagesDone={doc.ocr_pages_done} pageCount={doc.page_count} />
                                                     </div>
                                                     </div>
                                                     <div className="ml-auto w-20 shrink-0 text-xs text-gray-500 uppercase truncate">{doc.file_type ?? <span className="text-gray-300">—</span>}</div>
@@ -1846,8 +1871,8 @@ export function ProjectPage({ projectId, initialTab = "documents" }: Props) {
                 open={!!uploadVersionDoc}
                 doc={uploadVersionDoc}
                 onClose={() => setUploadVersionDoc(null)}
-                onSubmit={(file, displayName) =>
-                    submitNewVersion(uploadVersionDoc!, file, displayName)
+                onSubmit={(file, displayName, ocrLanguage) =>
+                    submitNewVersion(uploadVersionDoc!, file, displayName, ocrLanguage)
                 }
             />
 

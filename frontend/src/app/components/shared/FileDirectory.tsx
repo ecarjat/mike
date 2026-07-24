@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type { MikeDocument, MikeProject } from "./types";
 import { VersionChip } from "./VersionChip";
+import { OcrBadge } from "./OcrBadge";
 
 function formatDate(iso: string | null) {
     if (!iso) return null;
@@ -215,6 +216,7 @@ export function FileDirectory({
                             >
                                 {doc.filename}
                             </span>
+                            <OcrBadge status={doc.ocr_status} pagesDone={doc.ocr_pages_done} pageCount={doc.page_count} />
                             <VersionChip n={doc.latest_version_number} />
                             {doc.created_at && (
                                 <span className="shrink-0 text-gray-300">
@@ -309,6 +311,7 @@ export function FileDirectory({
                                                     >
                                                         {doc.filename}
                                                     </span>
+                                                    <OcrBadge status={doc.ocr_status} pagesDone={doc.ocr_pages_done} pageCount={doc.page_count} />
                                                     <VersionChip
                                                         n={doc.latest_version_number}
                                                     />

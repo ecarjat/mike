@@ -14,6 +14,20 @@ import { FileDirectory } from "./FileDirectory";
 import { useDirectoryData, invalidateDirectoryCache } from "./useDirectoryData";
 import { OwnerOnlyModal } from "./OwnerOnlyModal";
 import { useAuth } from "@/contexts/AuthContext";
+import { useUserProfile } from "@/contexts/UserProfileContext";
+
+const OCR_LANGUAGES = [
+    { label: "English", code: "eng" },
+    { label: "French", code: "fra" },
+    { label: "German", code: "deu" },
+    { label: "Spanish", code: "spa" },
+    { label: "Italian", code: "ita" },
+    { label: "Dutch", code: "nld" },
+    { label: "Portuguese", code: "por" },
+    { label: "Arabic", code: "ara" },
+    { label: "Chinese (Simplified)", code: "chi-sim" },
+    { label: "Japanese", code: "jpn" },
+];
 
 export { invalidateDirectoryCache };
 
@@ -36,14 +50,16 @@ export function AddDocumentsModal({
 }: Props) {
     const { loading, standaloneDocuments, projects } = useDirectoryData(open);
     const { user } = useAuth();
+    const { profile } = useUserProfile();
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
     const [uploading, setUploading] = useState(false);
     const [search, setSearch] = useState("");
     const [extraUploadedDocs, setExtraUploadedDocs] = useState<MikeDocument[]>([]);
-    // IDs deleted in this session — hidden locally since `useDirectoryData`'s
-    // cached state won't re-fetch until the modal reopens.
     const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set());
     const [ownerOnlyAction, setOwnerOnlyAction] = useState<string | null>(null);
+    // Staged upload: files waiting for language selection
+    const [pendingFiles, setPendingFiles] = useState<File[] | null>(null);
+    const [ocrLanguage, setOcrLanguage] = useState<string>("eng");
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     useEffect(() => {
@@ -52,7 +68,9 @@ export function AddDocumentsModal({
         setSelectedIds(new Set());
         setExtraUploadedDocs([]);
         setDeletedIds(new Set());
-    }, [open]);
+        setPendingFiles(null);
+        setOcrLanguage(profile?.lastOcrLanguage ?? "eng");
+    }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
     if (!open) return null;
 
@@ -172,16 +190,15 @@ export function AddDocumentsModal({
         }
     }
 
-    async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
-        const files = Array.from(e.target.files || []);
-        if (!files.length) return;
+    async function doUpload(files: File[], language: string) {
         setUploading(true);
+        setPendingFiles(null);
         try {
             const uploaded = await Promise.all(
                 files.map((f) =>
                     projectId
-                        ? uploadProjectDocument(projectId, f)
-                        : uploadStandaloneDocument(f),
+                        ? uploadProjectDocument(projectId, f, f.name.toLowerCase().endsWith(".pdf") ? language : undefined)
+                        : uploadStandaloneDocument(f, f.name.toLowerCase().endsWith(".pdf") ? language : undefined),
                 ),
             );
             invalidateDirectoryCache();
@@ -194,6 +211,18 @@ export function AddDocumentsModal({
         } finally {
             setUploading(false);
             if (fileInputRef.current) fileInputRef.current.value = "";
+        }
+    }
+
+    function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
+        const files = Array.from(e.target.files || []);
+        if (!files.length) return;
+        const hasPdf = files.some((f) => f.name.toLowerCase().endsWith(".pdf"));
+        if (hasPdf) {
+            // Stage for language selection
+            setPendingFiles(files);
+        } else {
+            void doUpload(files, "eng");
         }
     }
 
@@ -258,6 +287,38 @@ export function AddDocumentsModal({
                     />
                 </div>
 
+                {/* Language picker — shown when PDFs are staged for upload */}
+                {pendingFiles && (
+                    <div className="border-t border-gray-100 px-4 py-2 flex items-center gap-2 bg-gray-50">
+                        <span className="text-xs text-gray-500 shrink-0">OCR language:</span>
+                        <select
+                            value={ocrLanguage}
+                            onChange={(e) => setOcrLanguage(e.target.value)}
+                            className="flex-1 text-xs rounded border border-gray-200 px-2 py-1 bg-white text-gray-700 focus:outline-none"
+                        >
+                            {OCR_LANGUAGES.map((lang) => (
+                                <option key={lang.code} value={lang.code}>
+                                    {lang.label}
+                                </option>
+                            ))}
+                        </select>
+                        <button
+                            onClick={() => void doUpload(pendingFiles, ocrLanguage)}
+                            disabled={uploading}
+                            className="flex items-center gap-1.5 rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-700 disabled:opacity-40 shrink-0"
+                        >
+                            {uploading ? <Loader2 className="h-3 w-3 animate-spin" /> : <Upload className="h-3 w-3" />}
+                            Upload ({pendingFiles.length})
+                        </button>
+                        <button
+                            onClick={() => { setPendingFiles(null); if (fileInputRef.current) fileInputRef.current.value = ""; }}
+                            className="text-gray-400 hover:text-gray-600"
+                        >
+                            <X className="h-3.5 w-3.5" />
+                        </button>
+                    </div>
+                )}
+
                 {/* Footer */}
                 <div className="border-t border-gray-100 px-4 py-3 flex items-center justify-between gap-3">
                     <div>
@@ -271,7 +332,7 @@ export function AddDocumentsModal({
                         />
                         <button
                             onClick={() => fileInputRef.current?.click()}
-                            disabled={uploading}
+                            disabled={uploading || !!pendingFiles}
                             className="flex items-center gap-1.5 rounded-lg border border-gray-200 px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50"
                         >
                             {uploading ? (

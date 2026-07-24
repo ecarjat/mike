@@ -43,6 +43,10 @@ export interface MikeDocument {
   updated_at?: string | null;
   /** Max version_number across assistant_edit rows, null if doc is unedited. */
   latest_version_number?: number | null;
+  ocr_status?: "pending" | "processing" | "done" | "failed" | null;
+  ocr_language?: string | null;
+  ocr_text?: string | null;
+  ocr_pages_done?: number | null;
 }
 
 export interface TabularReviewRow {

@@ -24,6 +24,7 @@ type UserProfileRow = {
   tier: string;
   tabular_model: string;
   tabular_max_pages: number;
+  last_ocr_language: string;
 };
 
 type OAuthProfileMetadata = {
@@ -45,6 +46,7 @@ function serializeProfile(
     tier: row.tier || "Free",
     tabularModel: resolveModel(row.tabular_model, DEFAULT_TABULAR_MODEL),
     tabularMaxPages: row.tabular_max_pages ?? DEFAULT_TABULAR_MAX_PAGES,
+    lastOcrLanguage: row.last_ocr_language ?? "eng",
     ...(apiKeyStatus ? { apiKeyStatus } : {}),
   };
 }
@@ -197,7 +199,7 @@ async function backfillBlankProfileFields(
     .update(update)
     .eq("user_id", userId)
     .select(
-      "display_name, organisation, message_credits_used, credits_reset_date, tier, tabular_model, tabular_max_pages",
+      "display_name, organisation, message_credits_used, credits_reset_date, tier, tabular_model, tabular_max_pages, last_ocr_language",
     )
     .single();
   if (error) return { data: row, error };
@@ -215,7 +217,7 @@ async function loadProfile(
   let { data, error } = await db
     .from("user_profiles")
     .select(
-      "display_name, organisation, message_credits_used, credits_reset_date, tier, tabular_model, tabular_max_pages",
+      "display_name, organisation, message_credits_used, credits_reset_date, tier, tabular_model, tabular_max_pages, last_ocr_language",
     )
     .eq("user_id", userId)
     .maybeSingle();
@@ -232,7 +234,7 @@ async function loadProfile(
     const created = await db
       .from("user_profiles")
       .select(
-        "display_name, organisation, message_credits_used, credits_reset_date, tier, tabular_model, tabular_max_pages",
+        "display_name, organisation, message_credits_used, credits_reset_date, tier, tabular_model, tabular_max_pages, last_ocr_language",
       )
       .eq("user_id", userId)
       .single();
@@ -262,7 +264,7 @@ async function loadProfile(
       })
       .eq("user_id", userId)
       .select(
-        "display_name, organisation, message_credits_used, credits_reset_date, tier, tabular_model, tabular_max_pages",
+        "display_name, organisation, message_credits_used, credits_reset_date, tier, tabular_model, tabular_max_pages, last_ocr_language",
       )
       .single();
 

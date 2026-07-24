@@ -14,6 +14,20 @@ import {
 } from "@/app/lib/mikeApi";
 import { FileDirectory } from "../shared/FileDirectory";
 import { BUILT_IN_WORKFLOWS } from "../workflows/builtinWorkflows";
+import { useUserProfile } from "@/contexts/UserProfileContext";
+
+const OCR_LANGUAGES = [
+    { label: "English", code: "eng" },
+    { label: "French", code: "fra" },
+    { label: "German", code: "deu" },
+    { label: "Spanish", code: "spa" },
+    { label: "Italian", code: "ita" },
+    { label: "Dutch", code: "nld" },
+    { label: "Portuguese", code: "por" },
+    { label: "Arabic", code: "ara" },
+    { label: "Chinese (Simplified)", code: "chi-sim" },
+    { label: "Japanese", code: "jpn" },
+];
 
 interface Props {
     open: boolean;
@@ -41,6 +55,7 @@ export function AddNewTRModal({
     projectName,
     projectCmNumber,
 }: Props) {
+    const { profile } = useUserProfile();
     const isProjectMode = fixedProjectDocs !== undefined;
     const [title, setTitle] = useState("");
     const [underProject, setUnderProject] = useState(false);
@@ -63,6 +78,8 @@ export function AddNewTRModal({
     );
     const [groupBySubfolder, setGroupBySubfolder] = useState(false);
     const [uploading, setUploading] = useState(false);
+    const [pendingFiles, setPendingFiles] = useState<File[] | null>(null);
+    const [ocrLanguage, setOcrLanguage] = useState<string>("eng");
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     // Workflow templates
@@ -129,6 +146,8 @@ export function AddNewTRModal({
         setGroupBySubfolder(false);
         setSelectedWorkflowId(null);
         setWorkflowDropdownOpen(false);
+        setPendingFiles(null);
+        setOcrLanguage(profile?.lastOcrLanguage ?? "eng");
         onClose();
     }
 
@@ -169,16 +188,15 @@ export function AddNewTRModal({
         }
     }
 
-    async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
-        const files = Array.from(e.target.files ?? []);
-        if (!files.length) return;
+    async function doUpload(files: File[], language: string) {
         setUploading(true);
+        setPendingFiles(null);
         try {
             const uploaded = await Promise.all(
                 files.map((f) =>
                     underProject && selectedProjectId
-                        ? uploadProjectDocument(selectedProjectId, f)
-                        : uploadStandaloneDocument(f),
+                        ? uploadProjectDocument(selectedProjectId, f, f.name.toLowerCase().endsWith(".pdf") ? language : undefined)
+                        : uploadStandaloneDocument(f, f.name.toLowerCase().endsWith(".pdf") ? language : undefined),
                 ),
             );
             if (underProject && selectedProjectId) {
@@ -194,6 +212,17 @@ export function AddNewTRModal({
         } finally {
             setUploading(false);
             if (fileInputRef.current) fileInputRef.current.value = "";
+        }
+    }
+
+    function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
+        const files = Array.from(e.target.files ?? []);
+        if (!files.length) return;
+        const hasPdf = files.some((f) => f.name.toLowerCase().endsWith(".pdf"));
+        if (hasPdf) {
+            setPendingFiles(files);
+        } else {
+            void doUpload(files, "eng");
         }
     }
 
@@ -499,6 +528,40 @@ export function AddNewTRModal({
                         )}
                     </div>
 
+                    {/* Language picker — shown when PDFs are staged for upload */}
+                    {pendingFiles && (
+                        <div className="border-t border-gray-100 px-6 py-2 flex items-center gap-2 bg-gray-50 shrink-0">
+                            <span className="text-xs text-gray-500 shrink-0">OCR language:</span>
+                            <select
+                                value={ocrLanguage}
+                                onChange={(e) => setOcrLanguage(e.target.value)}
+                                className="flex-1 text-xs rounded border border-gray-200 px-2 py-1 bg-white text-gray-700 focus:outline-none"
+                            >
+                                {OCR_LANGUAGES.map((lang) => (
+                                    <option key={lang.code} value={lang.code}>
+                                        {lang.label}
+                                    </option>
+                                ))}
+                            </select>
+                            <button
+                                type="button"
+                                onClick={() => void doUpload(pendingFiles, ocrLanguage)}
+                                disabled={uploading}
+                                className="flex items-center gap-1.5 rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-700 disabled:opacity-40 shrink-0"
+                            >
+                                {uploading ? <Loader2 className="h-3 w-3 animate-spin" /> : <Upload className="h-3 w-3" />}
+                                Upload ({pendingFiles.length})
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => { setPendingFiles(null); if (fileInputRef.current) fileInputRef.current.value = ""; }}
+                                className="text-gray-400 hover:text-gray-600"
+                            >
+                                <X className="h-3.5 w-3.5" />
+                            </button>
+                        </div>
+                    )}
+
                     {/* Footer */}
                     <div className="flex items-center justify-between gap-2 border-t border-gray-100 px-6 py-4 shrink-0">
                         <div>
@@ -513,7 +576,7 @@ export function AddNewTRModal({
                             <button
                                 type="button"
                                 onClick={() => fileInputRef.current?.click()}
-                                disabled={uploading}
+                                disabled={uploading || !!pendingFiles}
                                 className="flex items-center gap-1.5 rounded-lg border border-gray-200 px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50 transition-colors"
                             >
                                 {uploading ? (

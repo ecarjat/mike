@@ -106,6 +106,7 @@ export interface UserProfile {
     tier: string;
     tabularModel: string;
     tabularMaxPages: number;
+    lastOcrLanguage?: string;
     apiKeyStatus: ApiKeyStatus;
 }
 
@@ -299,11 +300,13 @@ export async function uploadDocumentVersion(
     documentId: string,
     file: File,
     displayName?: string,
+    ocrLanguage?: string,
 ): Promise<MikeDocumentVersion> {
     const authHeaders = await getAuthHeader();
     const form = new FormData();
     form.append("file", file);
     if (displayName) form.append("display_name", displayName);
+    if (ocrLanguage) form.append("ocr_language", ocrLanguage);
     const response = await fetch(
         `${API_BASE}/single-documents/${documentId}/versions`,
         {
@@ -334,10 +337,12 @@ export async function renameDocumentVersion(
 export async function uploadProjectDocument(
     projectId: string,
     file: File,
+    ocrLanguage?: string,
 ): Promise<MikeDocument> {
     const authHeaders = await getAuthHeader();
     const form = new FormData();
     form.append("file", file);
+    if (ocrLanguage) form.append("ocr_language", ocrLanguage);
     const response = await fetch(
         `${API_BASE}/projects/${projectId}/documents`,
         {
@@ -352,10 +357,12 @@ export async function uploadProjectDocument(
 
 export async function uploadStandaloneDocument(
     file: File,
+    ocrLanguage?: string,
 ): Promise<MikeDocument> {
     const authHeaders = await getAuthHeader();
     const form = new FormData();
     form.append("file", file);
+    if (ocrLanguage) form.append("ocr_language", ocrLanguage);
     const response = await fetch(`${API_BASE}/single-documents`, {
         method: "POST",
         headers: { ...authHeaders },

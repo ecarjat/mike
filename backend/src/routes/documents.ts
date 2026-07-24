@@ -24,6 +24,7 @@ import {
 } from "../lib/documentVersions";
 import { ensureDocAccess } from "../lib/access";
 import { singleFileUpload } from "../lib/upload";
+import { runOcr } from "../lib/ocr";
 
 export const documentsRouter = Router();
 const ALLOWED_TYPES = new Set(["pdf", "docx", "doc"]);
@@ -543,6 +544,46 @@ documentsRouter.post(
       .update(documentsUpdate)
       .eq("id", documentId);
 
+    // Schedule OCR for image-only PDF versions.
+    if (suffix === "pdf") {
+      const rawBuf = file.buffer.buffer.slice(
+        file.buffer.byteOffset,
+        file.buffer.byteOffset + file.buffer.byteLength,
+      ) as ArrayBuffer;
+      const hasText = await pdfHasText(rawBuf);
+      if (!hasText) {
+        const ocrLanguage =
+          typeof req.body?.ocr_language === "string" && req.body.ocr_language.trim()
+            ? req.body.ocr_language.trim()
+            : "eng";
+
+        await db
+          .from("documents")
+          .update({ ocr_language: ocrLanguage, ocr_status: "pending", ocr_text: null })
+          .eq("id", documentId);
+
+        void db.from("user_profiles")
+          .update({ last_ocr_language: ocrLanguage })
+          .eq("user_id", userId);
+
+        const { data: profileRow } = await db
+          .from("user_profiles")
+          .select("tabular_max_pages")
+          .eq("user_id", userId)
+          .maybeSingle();
+        const maxPages = (profileRow?.tabular_max_pages as number | null) ?? 250;
+
+        const pdfBuf = Buffer.from(rawBuf);
+        runAndStoreOcr(documentId, pdfBuf, ocrLanguage, maxPages, db).catch(() => {/* logged inside */});
+      } else {
+        // New version has text — clear any previous OCR result.
+        await db
+          .from("documents")
+          .update({ ocr_text: null, ocr_status: null })
+          .eq("id", documentId);
+      }
+    }
+
     res.status(201).json(versionRow);
   },
 );
@@ -902,6 +943,40 @@ async function handleDocumentUpload(
     const tree = await extractStructureTree(rawBuf, suffix, filename);
     const pageCount = suffix === "pdf" ? await countPdfPages(rawBuf) : null;
 
+    // Schedule OCR for image-only PDFs (no embedded text layer).
+    if (suffix === "pdf") {
+      const hasText = await pdfHasText(rawBuf);
+      console.log(`[upload] doc=${docId} file="${filename}" hasText=${hasText} → OCR ${hasText ? "skipped" : "scheduled"}`);
+      if (!hasText) {
+        const ocrLanguage =
+          typeof req.body?.ocr_language === "string" && req.body.ocr_language.trim()
+            ? req.body.ocr_language.trim()
+            : "eng";
+
+        await db
+          .from("documents")
+          .update({ ocr_language: ocrLanguage, ocr_status: "pending" })
+          .eq("id", docId);
+
+        // Update last_ocr_language on the user's profile (fire-and-forget).
+        void db.from("user_profiles")
+          .update({ last_ocr_language: ocrLanguage })
+          .eq("user_id", userId);
+
+        // Fetch the user's page limit for OCR; default 250 if not set.
+        const { data: profileRow } = await db
+          .from("user_profiles")
+          .select("tabular_max_pages")
+          .eq("user_id", userId)
+          .maybeSingle();
+        const maxPages = (profileRow?.tabular_max_pages as number | null) ?? 250;
+
+        const pdfBuf = Buffer.from(rawBuf);
+        // Fire-and-forget — do not await, do not block upload response.
+        runAndStoreOcr(docId, pdfBuf, ocrLanguage, maxPages, db).catch(() => {/* logged inside */});
+      }
+    }
+
     // Convert DOCX/DOC → PDF for display. PDFs are their own rendition.
     let pdfStoragePath: string | null = null;
     if (suffix === "docx" || suffix === "doc") {
@@ -991,6 +1066,55 @@ async function countPdfPages(buf: ArrayBuffer): Promise<number | null> {
     return pdf.numPages;
   } catch {
     return null;
+  }
+}
+
+async function pdfHasText(buf: ArrayBuffer): Promise<boolean> {
+  try {
+    const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs" as string);
+    const pdf = await (
+      pdfjsLib as unknown as {
+        getDocument: (opts: unknown) => {
+          promise: Promise<{
+            numPages: number;
+            getPage: (n: number) => Promise<{ getTextContent: () => Promise<{ items: { str?: string }[] }> }>;
+          }>;
+        };
+      }
+    ).getDocument({ data: new Uint8Array(buf), standardFontDataUrl: STANDARD_FONT_DATA_URL, verbosity: 0 }).promise;
+    for (let i = 1; i <= Math.min(pdf.numPages, 5); i++) {
+      const page = await pdf.getPage(i);
+      const tc = await page.getTextContent();
+      const text = tc.items
+        .filter((it): it is { str: string } => "str" in it)
+        .map((it) => it.str)
+        .join("")
+        .trim();
+      if (text) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+async function runAndStoreOcr(
+  docId: string,
+  pdfBuf: Buffer,
+  language: string,
+  maxPages: number,
+  db: ReturnType<typeof createServerSupabase>,
+): Promise<void> {
+  try {
+    await db.from("documents").update({ ocr_status: "processing" }).eq("id", docId);
+    const text = await runOcr(pdfBuf, language, maxPages);
+    await db
+      .from("documents")
+      .update({ ocr_text: text, ocr_status: "done" })
+      .eq("id", docId);
+  } catch (err) {
+    console.error(`[ocr] failed for doc=${docId}:`, err);
+    await db.from("documents").update({ ocr_status: "failed" }).eq("id", docId);
   }
 }
 

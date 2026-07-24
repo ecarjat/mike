@@ -7,10 +7,11 @@ import {
   attachActiveVersionPaths,
   attachLatestVersionNumbers,
 } from "../lib/documentVersions";
-import { downloadFile, uploadFile, storageKey } from "../lib/storage";
+import { downloadFile, uploadFile, storageKey, searchablePdfKey } from "../lib/storage";
 import { docxToPdf, convertedPdfKey } from "../lib/convert";
 import { checkProjectAccess } from "../lib/access";
 import { singleFileUpload } from "../lib/upload";
+import { runOcr } from "../lib/ocr";
 
 export const projectsRouter = Router();
 const ALLOWED_TYPES = new Set(["pdf", "docx", "doc"]);
@@ -456,6 +457,7 @@ projectsRouter.post(
     const userId = res.locals.userId as string;
     const userEmail = res.locals.userEmail as string | undefined;
     const { projectId } = req.params;
+    console.log(`[projects/upload] hit — projectId=${projectId} file=${req.file?.originalname ?? "none"}`);
     const db = createServerSupabase();
 
     const access = await checkProjectAccess(projectId, userId, userEmail, db);
@@ -674,12 +676,23 @@ export async function handleDocumentUpload(
       contentType,
     );
 
-    const rawBuf = content.buffer.slice(
-      content.byteOffset,
-      content.byteOffset + content.byteLength,
-    ) as ArrayBuffer;
-    const tree = await extractStructureTree(rawBuf, suffix, filename);
-    const pageCount = suffix === "pdf" ? await countPdfPages(rawBuf) : null;
+    // Each pdfjs call transfers (detaches) the ArrayBuffer it receives, so we
+    // create a fresh slice from the original Buffer for every call.
+    const mkBuf = (): ArrayBuffer =>
+      content.buffer.slice(
+        content.byteOffset,
+        content.byteOffset + content.byteLength,
+      ) as ArrayBuffer;
+    const tree = await extractStructureTree(mkBuf(), suffix, filename);
+    const pageCount = suffix === "pdf" ? await countPdfPages(mkBuf()) : null;
+
+    const ocrLanguage: string = (req.body.ocr_language as string) || "eng";
+    let scheduleOcr = false;
+    if (suffix === "pdf") {
+      const hasText = await pdfHasText(content);
+      console.log(`[upload] doc=${docId} file="${filename}" hasText=${hasText} ocrLanguage=${ocrLanguage}`);
+      scheduleOcr = !hasText;
+    }
 
     // Convert DOCX/DOC → PDF for display. PDFs are their own rendition.
     let pdfStoragePath: string | null = null;
@@ -734,9 +747,15 @@ export async function handleDocumentUpload(
         page_count: pageCount,
         structure_tree: tree ?? null,
         status: "ready",
+        ocr_status: scheduleOcr ? "pending" : null,
         updated_at: new Date().toISOString(),
       })
       .eq("id", docId);
+
+    if (scheduleOcr) {
+      void runAndStoreOcr(docId, content, ocrLanguage, userId, db);
+      void db.from("user_profiles").update({ last_ocr_language: ocrLanguage }).eq("user_id", userId);
+    }
 
     const { data: updated } = await db
       .from("documents")
@@ -756,6 +775,66 @@ export async function handleDocumentUpload(
     return void res
       .status(500)
       .json({ detail: `Document processing failed: ${String(e)}` });
+  }
+}
+
+async function pdfHasText(buf: Buffer): Promise<boolean> {
+  try {
+    const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs" as string);
+    const pdf = await (
+      pdfjsLib as unknown as {
+        getDocument: (opts: unknown) => { promise: Promise<{ numPages: number; getPage: (n: number) => Promise<{ getTextContent: () => Promise<{ items: unknown[] }> }> }> };
+      }
+    ).getDocument({ data: new Uint8Array(buf), standardFontDataUrl: STANDARD_FONT_DATA_URL, verbosity: 0 }).promise;
+    const pagesToCheck = Math.min(pdf.numPages, 5);
+    for (let i = 1; i <= pagesToCheck; i++) {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+      const hasRealText = content.items.some(
+        (item: unknown) => ((item as { str?: string }).str?.trim() ?? "").length > 0,
+      );
+      if (hasRealText) return true;
+    }
+    return false;
+  } catch (err) {
+    console.warn("[pdfHasText] error reading PDF, scheduling OCR:", err);
+    return false;
+  }
+}
+
+async function runAndStoreOcr(
+  docId: string,
+  pdfBuf: Buffer,
+  language: string,
+  userId: string,
+  db: ReturnType<typeof createServerSupabase>,
+) {
+  try {
+    await db.from("documents").update({ ocr_status: "processing" }).eq("id", docId);
+    const { text, searchablePdf } = await runOcr(pdfBuf, language, 50, (pagesDone, totalPages) => {
+      console.log(`[ocr] doc=${docId} page ${pagesDone}/${totalPages}`);
+      db.from("documents")
+        .update({ ocr_pages_done: pagesDone })
+        .eq("id", docId)
+        .then(({ error }) => {
+          if (error) console.error(`[ocr] progress update failed:`, error);
+        });
+    });
+
+    if (searchablePdf) {
+      const key = searchablePdfKey(userId, docId);
+      await uploadFile(key, searchablePdf.buffer.slice(searchablePdf.byteOffset, searchablePdf.byteOffset + searchablePdf.byteLength) as ArrayBuffer, "application/pdf");
+      const { data: doc } = await db.from("documents").select("current_version_id").eq("id", docId).single();
+      if (doc?.current_version_id) {
+        void db.from("document_versions").update({ pdf_storage_path: key }).eq("id", doc.current_version_id);
+      }
+      console.log(`[ocr] searchable PDF uploaded for doc=${docId}`);
+    }
+
+    void db.from("documents").update({ ocr_status: "done", ocr_text: text, ocr_language: language }).eq("id", docId);
+  } catch (err) {
+    console.error(`[ocr] failed for doc=${docId}:`, err);
+    void db.from("documents").update({ ocr_status: "failed" }).eq("id", docId);
   }
 }
 

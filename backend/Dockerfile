@@ -6,6 +6,17 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         libreoffice \
+        poppler-utils \
+        tesseract-ocr \
+        tesseract-ocr-fra \
+        tesseract-ocr-deu \
+        tesseract-ocr-spa \
+        tesseract-ocr-ita \
+        tesseract-ocr-nld \
+        tesseract-ocr-por \
+        tesseract-ocr-ara \
+        tesseract-ocr-chi-sim \
+        tesseract-ocr-jpn \
     && rm -rf /var/lib/apt/lists/*
 
 FROM base AS deps

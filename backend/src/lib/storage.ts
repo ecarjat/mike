@@ -29,6 +29,20 @@ function getClient(): S3Client {
   });
 }
 
+// Separate client for presigned URLs — uses the browser-accessible endpoint.
+// Falls back to R2_ENDPOINT_URL when R2_PUBLIC_ENDPOINT_URL is not set.
+function getPublicClient(): S3Client {
+  return new S3Client({
+    region: "auto",
+    endpoint: process.env.R2_PUBLIC_ENDPOINT_URL ?? process.env.R2_ENDPOINT_URL!,
+    forcePathStyle: process.env.R2_FORCE_PATH_STYLE !== "false",
+    credentials: {
+      accessKeyId: process.env.R2_ACCESS_KEY_ID!,
+      secretAccessKey: process.env.R2_SECRET_ACCESS_KEY!,
+    },
+  });
+}
+
 const BUCKET = process.env.R2_BUCKET_NAME ?? "mike";
 
 export const storageEnabled = Boolean(
@@ -97,7 +111,7 @@ export async function getSignedUrl(
 ): Promise<string | null> {
   if (!storageEnabled) return null;
   try {
-    const client = getClient();
+    const client = getPublicClient();
     // Override the response Content-Disposition so the browser uses this
     // filename on download, instead of the last path segment of the R2 key
     // (which includes the document UUID). The `download` attribute on <a>
@@ -169,6 +183,10 @@ export function generatedDocKey(
   filename: string,
 ): string {
   return `generated/${userId}/${docId}/generated${storageExtension(filename, ".docx")}`;
+}
+
+export function searchablePdfKey(userId: string, docId: string): string {
+  return `documents/${userId}/${docId}/searchable.pdf`;
 }
 
 export function versionStorageKey(

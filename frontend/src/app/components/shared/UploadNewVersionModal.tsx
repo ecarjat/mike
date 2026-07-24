@@ -5,19 +5,35 @@ import { createPortal } from "react-dom";
 import { X, Upload } from "lucide-react";
 import { listDocumentVersions } from "@/app/lib/mikeApi";
 import type { MikeDocument } from "./types";
+import { useUserProfile } from "@/contexts/UserProfileContext";
+
+const OCR_LANGUAGES = [
+    { label: "English", code: "eng" },
+    { label: "French", code: "fra" },
+    { label: "German", code: "deu" },
+    { label: "Spanish", code: "spa" },
+    { label: "Italian", code: "ita" },
+    { label: "Dutch", code: "nld" },
+    { label: "Portuguese", code: "por" },
+    { label: "Arabic", code: "ara" },
+    { label: "Chinese (Simplified)", code: "chi-sim" },
+    { label: "Japanese", code: "jpn" },
+];
 
 interface Props {
     open: boolean;
     onClose: () => void;
     doc: MikeDocument | null;
-    onSubmit: (file: File, displayName: string) => Promise<void>;
+    onSubmit: (file: File, displayName: string, ocrLanguage?: string) => Promise<void>;
 }
 
 export function UploadNewVersionModal({ open, onClose, doc, onSubmit }: Props) {
+    const { profile } = useUserProfile();
     const [name, setName] = useState("");
     const [stagedFile, setStagedFile] = useState<File | null>(null);
     const [submitting, setSubmitting] = useState(false);
     const [currentVersion, setCurrentVersion] = useState<number | null>(null);
+    const [ocrLanguage, setOcrLanguage] = useState<string>("eng");
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     useEffect(() => {
@@ -26,6 +42,7 @@ export function UploadNewVersionModal({ open, onClose, doc, onSubmit }: Props) {
         setStagedFile(null);
         setSubmitting(false);
         setCurrentVersion(null);
+        setOcrLanguage(profile?.lastOcrLanguage ?? "eng");
         let cancelled = false;
         (async () => {
             try {
@@ -63,9 +80,10 @@ export function UploadNewVersionModal({ open, onClose, doc, onSubmit }: Props) {
     async function handleSubmit() {
         if (!stagedFile || submitting || !doc) return;
         const finalName = name.trim() || doc.filename;
+        const isPdf = stagedFile.name.toLowerCase().endsWith(".pdf");
         setSubmitting(true);
         try {
-            await onSubmit(stagedFile, finalName);
+            await onSubmit(stagedFile, finalName, isPdf ? ocrLanguage : undefined);
             onClose();
         } finally {
             setSubmitting(false);
@@ -112,6 +130,24 @@ export function UploadNewVersionModal({ open, onClose, doc, onSubmit }: Props) {
                             <span className="text-gray-700">
                                 {stagedFile.name}
                             </span>
+                        </div>
+                    )}
+                    {stagedFile?.name.toLowerCase().endsWith(".pdf") && (
+                        <div className="mt-3">
+                            <label className="block text-xs font-medium text-gray-500 mb-1">
+                                OCR language
+                            </label>
+                            <select
+                                value={ocrLanguage}
+                                onChange={(e) => setOcrLanguage(e.target.value)}
+                                className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm outline-none focus:border-gray-400 bg-white text-gray-700"
+                            >
+                                {OCR_LANGUAGES.map((lang) => (
+                                    <option key={lang.code} value={lang.code}>
+                                        {lang.label}
+                                    </option>
+                                ))}
+                            </select>
                         </div>
                     )}
                 </div>
