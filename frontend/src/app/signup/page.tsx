@@ -25,33 +25,74 @@ const authToggleInactiveClassName =
 export default function SignupPage() {
     const router = useRouter();
     const { isAuthenticated, authLoading } = useAuth();
+    const [email, setEmail] = useState("");
+    const [password, setPassword] = useState("");
+    const [confirmPassword, setConfirmPassword] = useState("");
+    const [name, setName] = useState("");
+    const [organisation, setOrganisation] = useState("");
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [success, setSuccess] = useState(false);
 
     useEffect(() => {
-        if (!authLoading && isAuthenticated) {
+        if (!authLoading && isAuthenticated && !success) {
             router.replace("/assistant");
         }
-    }, [authLoading, isAuthenticated, router]);
+    }, [authLoading, isAuthenticated, router, success]);
 
-    const handleGoogleSignup = async () => {
+    const handleSignup = async (e: React.FormEvent) => {
+        e.preventDefault();
         setLoading(true);
         setError(null);
 
+        if (password !== confirmPassword) {
+            setError("Passwords do not match");
+            setLoading(false);
+            return;
+        }
+
+        if (password.length < 6) {
+            setError("Password must be at least 6 characters");
+            setLoading(false);
+            return;
+        }
+
         try {
-            const { error } = await supabase.auth.signInWithOAuth({
-                provider: "google",
-                options: {
-                    redirectTo: `${window.location.origin}/assistant`,
-                    queryParams: {
-                        hd: "kairosvista.com",
-                    },
-                },
+            const { data, error } = await supabase.auth.signUp({
+                email,
+                password,
             });
 
             if (error) throw error;
-        } catch (error: any) {
-            setError(error.message || "An error occurred during Google signup");
+
+            if (data.session) {
+                const trimmedName = name.trim();
+                const trimmedOrg = organisation.trim();
+                if (trimmedName || trimmedOrg) {
+                    try {
+                        await updateUserProfile({
+                            ...(trimmedName && { displayName: trimmedName }),
+                            ...(trimmedOrg && { organisation: trimmedOrg }),
+                        });
+                    } catch (profileError) {
+                        console.error(
+                            "[signup] failed to persist profile fields",
+                            profileError,
+                        );
+                    }
+                }
+            }
+            setSuccess(true);
+            setTimeout(() => {
+                router.push("/assistant");
+            }, 2000);
+        } catch (error: unknown) {
+            setError(
+                error instanceof Error
+                    ? error.message
+                    : "An error occurred during signup",
+            );
+        } finally {
             setLoading(false);
         }
     };
@@ -251,10 +292,36 @@ export default function SignupPage() {
                                 {error}
                             </div>
                         )}
+
+                        <Button
+                            type="submit"
+                            disabled={loading}
+                            className="w-full bg-black hover:bg-gray-900 text-white"
+                        >
+                            {loading ? "Creating account..." : "Sign up"}
+                        </Button>
+                    </form>
+
+                    <div className="mt-4 text-center text-xs text-gray-500">
+                        By signing up, you agree to our{" "}
+                        <Link
+                            href="https://mikeoss.com/terms"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-blue-600 hover:underline"
+                        >
+                            Terms of Use
+                        </Link>{" "}
+                        and{" "}
+                        <Link
+                            href="https://mikeoss.com/privacy"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-blue-600 hover:underline"
+                        >
+                            Privacy Policy
+                        </Link>
                     </div>
-                    <p className="text-center text-xs text-neutral-400">
-                        KairosVista authorized personnel only.
-                    </p>
                 </div>
                 <p className="text-center text-xs text-gray-500">
                     KairosVista authorized personnel only.

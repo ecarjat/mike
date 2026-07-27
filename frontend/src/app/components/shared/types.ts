@@ -570,7 +570,6 @@ export interface TabularReview {
   document_grouping?: "document" | "folder";
   workflow_id: string | null;
   practice?: string | null;
-  document_grouping: "document" | "folder";
   /** Per-review email list. Used so standalone (project_id null) reviews can be shared directly. */
   shared_with?: string[];
   /** Server-set: true when the requesting user is the review's creator. */

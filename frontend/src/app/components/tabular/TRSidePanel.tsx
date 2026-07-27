@@ -148,10 +148,7 @@ export function TRSidePanel({
               }
             : undefined,
     );
-    const displayDoc =
-        (docCitation?.documentId
-            ? documents.find((candidate) => candidate.id === docCitation.documentId)
-            : null) ?? doc;
+    const displayDoc = doc;
 
     // Re-sync when the panel opens for a different cell or citation
     useEffect(() => {

@@ -107,7 +107,7 @@ export function TRView({ reviewId, projectId }: Props) {
             citationRef: number;
         } | undefined
     >(undefined);
-    const [selectedRowIds, setSelectedRowIds] = useState<string[]>([]);
+    const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
     const [actionsOpen, setActionsOpen] = useState(false);
     const [search, setSearch] = useState("");
     const [dragOverReviewFiles, setDragOverReviewFiles] = useState(false);
@@ -204,7 +204,7 @@ export function TRView({ reviewId, projectId }: Props) {
             const refreshed = await getTabularReview(reviewId);
             setCells(refreshed.cells);
             setDocuments(refreshed.documents);
-            setRows(refreshed.rows);
+            setRows(refreshed.rows ?? []);
         } finally {
             setSavingColumnsConfig(false);
         }
@@ -542,7 +542,7 @@ export function TRView({ reviewId, projectId }: Props) {
                     !selectedRowIds.includes(cell.row_id ?? cell.document_id ?? ""),
             ),
         );
-        setSelectedRowIds([]);
+        setSelectedDocIds([]);
         setActionsOpen(false);
         try {
             await updateTabularReview(reviewId, {
@@ -572,9 +572,9 @@ export function TRView({ reviewId, projectId }: Props) {
                     : c,
             ),
         );
-        setSelectedRowIds([]);
+        setSelectedDocIds([]);
         setActionsOpen(false);
-        await clearTabularCells(reviewId, rowIds);
+        await clearTabularCells(reviewId, docIds);
     }
 
     async function handleClearResults() {
@@ -1075,19 +1075,20 @@ export function TRView({ reviewId, projectId }: Props) {
             {/* Cell detail side panel */}
             {expandedCell &&
                 (() => {
+                    const expandedRowId =
+                        expandedCell.row_id ?? expandedCell.document_id ?? "";
                     const expandedRow = rows.find(
-                        (row) => row.id === (expandedCell.row_id ?? expandedCell.document_id),
+                        (row) => row.id === expandedRowId,
                     );
-                    const expandedDoc = documents.find((document) =>
-                        (expandedRow?.source_document_ids ?? [expandedCell.document_id])
-                            .includes(document.id),
+                    const sourceDocIds =
+                        expandedRow?.source_document_ids ??
+                        (expandedCell.document_id
+                            ? [expandedCell.document_id]
+                            : []);
+                    const sourceDocs = documents.filter((document) =>
+                        sourceDocIds.includes(document.id),
                     );
                     const expandedDoc =
-                        (expandedCellCitation?.documentId
-                            ? sourceDocs.find(
-                                  (d) => d.id === expandedCellCitation.documentId,
-                              )
-                            : null) ??
                         sourceDocs[0] ??
                         documents.find((d) => d.id === expandedCell.document_id);
                     const expandedCol = columns.find(
@@ -1098,7 +1099,7 @@ export function TRView({ reviewId, projectId }: Props) {
                         <TRSidePanel
                             cell={expandedCell}
                             document={expandedDoc}
-                            documents={documents}
+                            documents={sourceDocs.length ? sourceDocs : documents}
                             column={expandedCol}
                             columns={columns}
                             onClose={() => {

@@ -23,6 +23,8 @@ const authToggleInactiveClassName =
 export default function LoginPage() {
     const router = useRouter();
     const { isAuthenticated, authLoading } = useAuth();
+    const [email, setEmail] = useState("");
+    const [password, setPassword] = useState("");
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
@@ -32,7 +34,8 @@ export default function LoginPage() {
         }
     }, [authLoading, isAuthenticated, router]);
 
-    const handleGoogleLogin = async () => {
+    const handleLogin = async (e: React.FormEvent) => {
+        e.preventDefault();
         setLoading(true);
         setError(null);
 
@@ -161,10 +164,15 @@ export default function LoginPage() {
                                 {error}
                             </div>
                         )}
-                    </div>
-                    <p className="text-center text-xs text-neutral-400">
-                        KairosVista authorized personnel only.
-                    </p>
+
+                        <Button
+                            type="submit"
+                            disabled={loading}
+                            className="w-full mt-5 bg-black hover:bg-gray-900 text-white"
+                        >
+                            {loading ? "Logging in..." : "Log in"}
+                        </Button>
+                    </form>
                 </div>
                 <p className="text-center text-xs text-gray-500">
                     KairosVista authorized personnel only.

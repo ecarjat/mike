@@ -76,7 +76,7 @@ export const TRTable = forwardRef<TRTableHandle, Props>(function TRTable(
     {
         loading,
         columns,
-        rows,
+        documents,
         cells,
         savingColumn,
         savingColumnsConfig,
@@ -143,30 +143,31 @@ export const TRTable = forwardRef<TRTableHandle, Props>(function TRTable(
     function getCell(rowId: string, colIdx: number) {
         return cells.find(
             (c) =>
-                (c.row_id ?? c.document_id) === docId &&
+                (c.row_id ?? c.document_id) === rowId &&
                 c.column_index === colIdx,
         );
     }
 
     const allSelected =
-        rows.length > 0 &&
-        rows.every((row) => selectedRowIds.includes(row.id));
+        documents.length > 0 &&
+        documents.every((document) => selectedDocIds.includes(document.id));
     const someSelected =
-        !allSelected && rows.some((row) => selectedRowIds.includes(row.id));
+        !allSelected &&
+        documents.some((document) => selectedDocIds.includes(document.id));
 
     function toggleAll() {
         if (allSelected) {
             onSelectionChange([]);
         } else {
-            onSelectionChange(rows.map((row) => row.id));
+            onSelectionChange(documents.map((document) => document.id));
         }
     }
 
-    function toggleRow(id: string) {
-        if (selectedRowIds.includes(id)) {
-            onSelectionChange(selectedRowIds.filter((x) => x !== id));
+    function toggleDoc(id: string) {
+        if (selectedDocIds.includes(id)) {
+            onSelectionChange(selectedDocIds.filter((x) => x !== id));
         } else {
-            onSelectionChange([...selectedRowIds, id]);
+            onSelectionChange([...selectedDocIds, id]);
         }
     }
 

@@ -38,7 +38,7 @@ export async function exportTabularReviewToExcel(params: {
     documents: Document[];
     cells: TabularCell[];
 }) {
-    const { reviewTitle, columns, rows, cells } = params;
+    const { reviewTitle, columns, documents, cells } = params;
 
     const sortedCols = [...columns].sort((a, b) => a.index - b.index);
     const cellMap = new Map<string, TabularCell>();
@@ -64,10 +64,10 @@ export async function exportTabularReviewToExcel(params: {
         fgColor: { argb: "FFF3F4F6" },
     };
 
-    for (const reviewRow of rows) {
-        const row: string[] = [reviewRow.label];
+    for (const document of documents) {
+        const row: string[] = [document.filename];
         for (const col of sortedCols) {
-            row.push(formatCellForExport(cellMap.get(`${reviewRow.id}:${col.index}`)));
+            row.push(formatCellForExport(cellMap.get(`${document.id}:${col.index}`)));
         }
         const excelRow = ws.addRow(row);
         excelRow.alignment = { vertical: "top", wrapText: true };

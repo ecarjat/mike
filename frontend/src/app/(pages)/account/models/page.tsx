@@ -182,18 +182,6 @@ export default function ModelPreferencesPage() {
                                   : "Save"}
                         </button>
                     </div>
-                    <div>
-                        <label className="text-sm text-gray-600 block mb-2">
-                            Max pages per grouped row
-                        </label>
-                        <p className="text-xs text-gray-400 mb-2">
-                            Rows exceeding this page count will be skipped with an error. Range: 10–2000.
-                        </p>
-                        <MaxPagesField
-                            value={profile?.tabularMaxPages ?? 250}
-                            onSave={updateTabularMaxPages}
-                        />
-                    </div>
                 </div>
             </AccountSection>
         </div>
