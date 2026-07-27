@@ -29,7 +29,7 @@ interface Props {
         documentIds?: string[],
         columnsConfig?: Workflow["columns_config"],
         documentGrouping?: "document" | "folder",
-    ) => void;
+    ) => void | Promise<void>;
     projects?: Project[];
     /** When provided, skip the project/directory picker and show only these docs */
     projectDocs?: Document[];
@@ -62,6 +62,8 @@ export function NewTRModal({
     const [selectedDocuments, setSelectedDocuments] = useState<Document[]>([]);
     const [groupBySubfolder, setGroupBySubfolder] = useState(false);
     const [uploading, setUploading] = useState(false);
+    const [creating, setCreating] = useState(false);
+    const [createError, setCreateError] = useState<string | null>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     // Workflow templates
@@ -109,7 +111,7 @@ export function NewTRModal({
 
     if (!open) return null;
 
-    function handleClose() {
+    function resetForm() {
         setStep("details");
         setTitle("");
         setUnderProject(false);
@@ -119,6 +121,12 @@ export function NewTRModal({
         setSelectedDocuments([]);
         setGroupBySubfolder(false);
         setSelectedWorkflowId(null);
+        setCreateError(null);
+    }
+
+    function handleClose() {
+        if (creating) return;
+        resetForm();
         onClose();
     }
 
@@ -130,29 +138,44 @@ export function NewTRModal({
         )?.value;
     }
 
-    function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+    async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
         e.preventDefault();
         if (!title.trim()) return;
         if (underProject && !selectedProjectId) return;
         if (step === "details" || submitterValue(e) !== "create-review") {
+            setCreateError(null);
             setStep("documents");
             return;
         }
         const selectedWorkflow = workflows.find(
             (w) => w.id === selectedWorkflowId,
         );
-        onAdd(
-            title.trim(),
-            underProject ? selectedProjectId : undefined,
-            selectedDocuments.length > 0
-                ? selectedDocuments.map((document) => document.id)
-                : undefined,
-            selectedWorkflow?.columns_config ?? undefined,
-            groupBySubfolder && (isProjectMode || underProject)
-                ? "folder"
-                : "document",
-        );
-        handleClose();
+        setCreateError(null);
+        setCreating(true);
+        try {
+            await onAdd(
+                title.trim(),
+                underProject ? selectedProjectId : undefined,
+                selectedDocuments.length > 0
+                    ? selectedDocuments.map((document) => document.id)
+                    : undefined,
+                selectedWorkflow?.columns_config ?? undefined,
+                groupBySubfolder && (isProjectMode || underProject)
+                    ? "folder"
+                    : "document",
+            );
+            resetForm();
+            onClose();
+        } catch (error) {
+            console.error("Failed to create tabular review:", error);
+            setCreateError(
+                error instanceof Error
+                    ? error.message
+                    : "Could not create the tabular review. Please try again.",
+            );
+        } finally {
+            setCreating(false);
+        }
     }
 
     async function handleSelectProject(projectId: string) {
@@ -264,7 +287,7 @@ export function NewTRModal({
                               <Upload className="h-3.5 w-3.5" />
                           ),
                           onClick: () => fileInputRef.current?.click(),
-                          disabled: uploading,
+                          disabled: uploading || creating,
                       }
                     : undefined
             }
@@ -273,7 +296,7 @@ export function NewTRModal({
                     ? {
                           label: "Back",
                           onClick: () => setStep("details"),
-                          disabled: uploading,
+                          disabled: uploading || creating,
                       }
                     : undefined
             }
@@ -291,12 +314,14 @@ export function NewTRModal({
                               (underProject && !selectedProjectId),
                       }
                     : {
-                          label: "Create",
+                          label: creating ? "Creating..." : "Create",
                           type: "submit",
                           form: formId,
                           name: "modalAction",
                           value: "create-review",
                           disabled:
+                              creating ||
+                              uploading ||
                               !title.trim() ||
                               (underProject && !selectedProjectId),
                       }
@@ -420,6 +445,14 @@ export function NewTRModal({
                                 />
                                 Treat documents in the same project subfolder as one review row
                             </label>
+                        )}
+                        {createError && (
+                            <p
+                                role="alert"
+                                className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700"
+                            >
+                                {createError}
+                            </p>
                         )}
                     </div>
                 )}
