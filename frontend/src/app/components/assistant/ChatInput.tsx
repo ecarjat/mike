@@ -3,6 +3,7 @@
 import {
     useState,
     useCallback,
+    useEffect,
     useRef,
     forwardRef,
     useImperativeHandle,
@@ -10,40 +11,57 @@ import {
 import {
     ArrowRight,
     Check,
-    File,
-    FileText,
-    FolderOpen,
     Library,
+    Loader2,
     Square,
+    Waypoints,
     X,
 } from "lucide-react";
 import { AddDocButton } from "./AddDocButton";
-import { AddDocumentsModal } from "../shared/AddDocumentsModal";
+import { UploadOverlay } from "./UploadOverlay";
+import { FileTypeIcon } from "../shared/FileTypeIcon";
+import { AddDocumentsModal } from "../modals/AddDocumentsModal";
 import { AssistantWorkflowModal } from "./AssistantWorkflowModal";
-import { ApiKeyMissingModal } from "../shared/ApiKeyMissingModal";
+import { ApiKeyMissingPopup } from "../popups/ApiKeyMissingPopup";
 import { ModelToggle } from "./ModelToggle";
 import { useSelectedModel } from "@/app/hooks/useSelectedModel";
-import { useUserProfile } from "@/contexts/UserProfileContext";
+import { useUserProfile } from "@/app/contexts/UserProfileContext";
 import {
     getModelProvider,
     isModelAvailable,
     type ModelProvider,
 } from "@/app/lib/modelAvailability";
-import type { MikeDocument, MikeMessage } from "../shared/types";
+import type { Document, Message } from "../shared/types";
+import type { DirectoryTab } from "../shared/useDirectoryData";
+import { cn } from "@/app/lib/utils";
+import {
+    uploadProjectDocument,
+    uploadStandaloneDocument,
+} from "@/app/lib/mikeApi";
+import {
+    formatUnsupportedDocumentWarning,
+    partitionSupportedDocumentFiles,
+} from "@/app/lib/documentUploadValidation";
 
 export interface ChatInputHandle {
-    addDoc: (doc: MikeDocument) => void;
+    addDoc: (doc: Document) => void;
+    startWorkflowDocumentSelection: (
+        workflow: { id: string; title: string },
+        prompt?: string,
+        options?: { initialDocumentTab?: DirectoryTab },
+    ) => void;
 }
 
 interface Props {
-    onSubmit: (message: MikeMessage) => void;
+    onSubmit: (message: Message) => void;
     onCancel: () => void;
     isLoading: boolean;
     hideAddDocButton?: boolean;
     hideWorkflowButton?: boolean;
-    onProjectsClick?: () => void;
     projectName?: string;
     projectCmNumber?: string | null;
+    projectId?: string;
+    onDocumentsUploaded?: (documents: Document[]) => void;
 }
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
@@ -53,14 +71,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
         isLoading,
         hideAddDocButton,
         hideWorkflowButton,
-        onProjectsClick,
         projectName,
         projectCmNumber,
+        projectId,
+        onDocumentsUploaded,
     }: Props,
     ref,
 ) {
     const [value, setValue] = useState("");
-    const [attachedDocs, setAttachedDocs] = useState<MikeDocument[]>([]);
+    const [attachedDocs, setAttachedDocs] = useState<Document[]>([]);
     const [selectedWorkflow, setSelectedWorkflow] = useState<{
         id: string;
         title: string;
@@ -69,29 +88,54 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
     const { profile } = useUserProfile();
     const apiKeys = profile?.apiKeys;
     const textareaRef = useRef<HTMLTextAreaElement>(null);
+    const controlsRef = useRef<HTMLDivElement>(null);
+    const [compactControls, setCompactControls] = useState(false);
     const [docSelectorOpen, setDocSelectorOpen] = useState(false);
+    const [docSelectorInitialTab, setDocSelectorInitialTab] =
+        useState<DirectoryTab>("files");
     const [workflowModalOpen, setWorkflowModalOpen] = useState(false);
     const [apiKeyModalProvider, setApiKeyModalProvider] =
         useState<ModelProvider | null>(null);
+    const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+    const [uploadingFilenames, setUploadingFilenames] = useState<string[]>([]);
+    const [uploadWarning, setUploadWarning] = useState<string | null>(null);
+    const [droppedDocuments, setDroppedDocuments] = useState<Document[]>([]);
+    const dragDepthRef = useRef(0);
 
     useImperativeHandle(ref, () => ({
-        addDoc: (doc: MikeDocument) => {
+        addDoc: (doc: Document) => {
             setAttachedDocs((prev) => {
                 if (prev.some((d) => d.id === doc.id)) return prev;
                 return [...prev, doc];
             });
         },
+        startWorkflowDocumentSelection: (workflow, prompt, options) => {
+            setSelectedWorkflow(workflow);
+            setDocSelectorInitialTab(options?.initialDocumentTab ?? "files");
+            if (prompt) {
+                setValue((current) => current || prompt);
+                requestAnimationFrame(() => {
+                    if (!textareaRef.current) return;
+                    textareaRef.current.style.height = "auto";
+                    textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`;
+                });
+            }
+            setDocSelectorOpen(true);
+        },
     }));
 
-    const handleAddDocFromProject = useCallback((doc: MikeDocument) => {
-        setAttachedDocs((prev) => {
-            if (prev.some((d) => d.id === doc.id)) return prev;
-            return [...prev, doc];
-        });
+    useEffect(() => {
+        const el = controlsRef.current;
+        if (!el) return;
+        const update = () => setCompactControls(el.offsetWidth < 430);
+        update();
+        const observer = new ResizeObserver(update);
+        observer.observe(el);
+        return () => observer.disconnect();
     }, []);
 
     const handleAddDocsFromSelector = useCallback(
-        (selectedDocs: MikeDocument[]) => {
+        (selectedDocs: Document[]) => {
             setAttachedDocs((prev) => {
                 const existing = new Set(prev.map((d) => d.id));
                 return [
@@ -102,6 +146,102 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
         },
         [],
     );
+
+    const addAttachedDocuments = useCallback((documents: Document[]) => {
+        setAttachedDocs((prev) => {
+            const existing = new Set(prev.map((document) => document.id));
+            return [
+                ...prev,
+                ...documents.filter((document) => !existing.has(document.id)),
+            ];
+        });
+    }, []);
+
+    const handleDroppedFiles = useCallback(
+        async (files: File[]) => {
+            const { supported, unsupported } =
+                partitionSupportedDocumentFiles(files);
+            setUploadWarning(formatUnsupportedDocumentWarning(unsupported));
+            if (supported.length === 0) return;
+
+            setUploadingFilenames(supported.map((file) => file.name));
+            const results = await Promise.allSettled(
+                supported.map((file) =>
+                    projectId
+                        ? uploadProjectDocument(projectId, file)
+                        : uploadStandaloneDocument(file),
+                ),
+            );
+            const uploaded = results.flatMap((result) =>
+                result.status === "fulfilled" ? [result.value] : [],
+            );
+            if (uploaded.length > 0) {
+                addAttachedDocuments(uploaded);
+                setDroppedDocuments((prev) => {
+                    const existing = new Set(
+                        prev.map((document) => document.id),
+                    );
+                    return [
+                        ...prev,
+                        ...uploaded.filter(
+                            (document) => !existing.has(document.id),
+                        ),
+                    ];
+                });
+                onDocumentsUploaded?.(uploaded);
+            }
+            if (results.some((result) => result.status === "rejected")) {
+                setUploadWarning(
+                    uploaded.length > 0
+                        ? "Some documents could not be uploaded."
+                        : "Documents could not be uploaded. Please try again.",
+                );
+            }
+            setUploadingFilenames([]);
+        },
+        [addAttachedDocuments, onDocumentsUploaded, projectId],
+    );
+
+    useEffect(() => {
+        const hasFiles = (dataTransfer: DataTransfer | null) =>
+            !!dataTransfer && Array.from(dataTransfer.types).includes("Files");
+
+        const handleDragEnter = (event: DragEvent) => {
+            if (!hasFiles(event.dataTransfer)) return;
+            event.preventDefault();
+            dragDepthRef.current += 1;
+            setIsDraggingFiles(true);
+        };
+        const handleDragOver = (event: DragEvent) => {
+            if (!hasFiles(event.dataTransfer)) return;
+            event.preventDefault();
+            if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+        };
+        const handleDragLeave = (event: DragEvent) => {
+            if (!hasFiles(event.dataTransfer)) return;
+            dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+            if (dragDepthRef.current === 0) setIsDraggingFiles(false);
+        };
+        const handleDrop = (event: DragEvent) => {
+            if (!hasFiles(event.dataTransfer)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            dragDepthRef.current = 0;
+            setIsDraggingFiles(false);
+            void handleDroppedFiles(Array.from(event.dataTransfer?.files ?? []));
+        };
+
+        window.addEventListener("dragenter", handleDragEnter);
+        window.addEventListener("dragover", handleDragOver);
+        window.addEventListener("dragleave", handleDragLeave);
+        window.addEventListener("drop", handleDrop);
+        return () => {
+            window.removeEventListener("dragenter", handleDragEnter);
+            window.removeEventListener("dragover", handleDragOver);
+            window.removeEventListener("dragleave", handleDragLeave);
+            window.removeEventListener("drop", handleDrop);
+        };
+    }, [handleDroppedFiles]);
 
     const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
         setValue(e.target.value);
@@ -157,7 +297,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
     return (
         <>
             <div className="w-full">
-                <div className="border border-gray-300 rounded-[16px] md:rounded-[20px] bg-white">
+                <div className="rounded-[18px] border border-white/65 bg-white/60 shadow-[0_4px_10px_rgba(15,23,42,0.12),inset_0_1px_0_rgba(255,255,255,0.85),inset_0_-6px_14px_rgba(255,255,255,0.18)] backdrop-blur-2xl md:rounded-[22px]">
                     {/* Attached chips */}
                     {(selectedWorkflow || attachedDocs.length > 0) && (
                         <div className="flex flex-wrap gap-1.5 px-2 pt-2">
@@ -179,18 +319,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
                                 </div>
                             )}
                             {attachedDocs.map((doc) => {
-                                const ft = doc.file_type?.toLowerCase();
-                                const isPdf = ft === "pdf";
                                 return (
                                     <div
                                         key={doc.id}
-                                        className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full text-xs text-white shadow border border-white/20 bg-black backdrop-blur-sm"
+                                        className="inline-flex items-center gap-1 rounded-[10px] border border-white/70 bg-white py-0.5 pl-2 pr-1 text-xs text-gray-800 shadow-[0_2px_6px_rgba(15,23,42,0.08),inset_0_1px_0_rgba(255,255,255,0.9)] backdrop-blur-xl"
                                     >
-                                        {isPdf ? (
-                                            <FileText className="h-2.5 w-2.5 shrink-0 text-red-400" />
-                                        ) : (
-                                            <File className="h-2.5 w-2.5 shrink-0 text-blue-400" />
-                                        )}
+                                        <FileTypeIcon
+                                            fileType={doc.file_type}
+                                            className="h-2.5 w-2.5"
+                                        />
                                         <span className="max-w-[140px] truncate">
                                             {doc.filename}
                                         </span>
@@ -203,7 +340,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
                                                     ),
                                                 )
                                             }
-                                            className="rounded-full p-0.5 ml-0.5 text-white/60 hover:text-white hover:bg-white/20 transition-colors"
+                                            className="ml-0.5 rounded-full p-0.5 text-gray-400 transition-colors hover:bg-gray-900/5 hover:text-gray-700"
                                         >
                                             <X className="h-2.5 w-2.5" />
                                         </button>
@@ -213,12 +350,28 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
                         </div>
                     )}
 
+                    {uploadingFilenames.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 px-2 pt-2">
+                            {uploadingFilenames.map((filename, index) => (
+                                <div
+                                    key={`${filename}-${index}`}
+                                    className="inline-flex items-center gap-1 rounded-[10px] bg-white/75 px-2 py-1 text-xs text-gray-600 shadow-[0_2px_6px_rgba(15,23,42,0.08)] backdrop-blur-xl"
+                                >
+                                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                    <span className="max-w-[140px] truncate">
+                                        {filename}
+                                    </span>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+
                     {/* Input */}
                     <div className="px-4 pt-4">
                         <textarea
                             ref={textareaRef}
                             rows={1}
-                            placeholder="Ask a question about your documents..."
+                            placeholder="How can I help?"
                             value={value}
                             onChange={handleChange}
                             onKeyDown={handleKeyDown}
@@ -227,43 +380,47 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
                     </div>
 
                     {/* Controls */}
-                    <div className="flex items-center justify-between md:p-2.5 p-2">
+                    <div
+                        ref={controlsRef}
+                        className="flex items-center justify-between md:p-2.5 p-2"
+                    >
                         <div className="flex items-center gap-1">
                             {!hideAddDocButton && (
                                 <AddDocButton
-                                    onSelectDoc={handleAddDocFromProject}
-                                    onBrowseAll={() => setDocSelectorOpen(true)}
+                                    onBrowseAll={() => {
+                                        setDocSelectorInitialTab("files");
+                                        setDocSelectorOpen(true);
+                                    }}
                                     selectedDocIds={attachedDocs.map(
                                         (d) => d.id,
                                     )}
+                                    hideLabel={compactControls}
                                 />
-                            )}
-                            {onProjectsClick && (
-                                <button
-                                    type="button"
-                                    onClick={onProjectsClick}
-                                    aria-label="Open projects"
-                                    className="flex items-center gap-1.5 rounded-lg px-2 h-8 text-sm text-gray-400 hover:bg-gray-100 hover:text-gray-700 transition-colors"
-                                >
-                                    <FolderOpen className="h-3.5 w-3.5" />
-                                    <span className="hidden sm:inline">
-                                        Projects
-                                    </span>
-                                </button>
                             )}
                             {!hideWorkflowButton && (
                                 <button
                                     type="button"
                                     onClick={() => setWorkflowModalOpen(true)}
                                     aria-label="Open workflows"
-                                    className={`flex items-center gap-1.5 rounded-lg px-2 h-8 text-sm transition-colors ${selectedWorkflow ? "text-blue-600 hover:bg-blue-50" : "text-gray-400 hover:bg-gray-100 hover:text-gray-700"}`}
+                                    className={cn(
+                                        "flex items-center gap-1.5 rounded-lg px-2 h-8 text-sm transition-colors",
+                                        selectedWorkflow
+                                            ? "text-blue-600 hover:text-blue-700"
+                                            : "text-gray-400 hover:text-gray-700",
+                                    )}
                                 >
                                     {selectedWorkflow ? (
                                         <Check className="h-3.5 w-3.5" />
                                     ) : (
-                                        <Library className="h-3.5 w-3.5" />
+                                        <Waypoints className="h-3.5 w-3.5" />
                                     )}
-                                    <span className="hidden sm:inline">
+                                    <span
+                                        className={
+                                            compactControls
+                                                ? "hidden"
+                                                : "hidden sm:inline"
+                                        }
+                                    >
                                         Workflows
                                     </span>
                                 </button>
@@ -278,7 +435,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
                             />
                             <button
                                 type="button"
-                                className="relative bg-gradient-to-b from-neutral-700 to-black text-white rounded-[10px] h-8 w-8 flex items-center justify-center cursor-pointer disabled:cursor-default disabled:from-neutral-600 disabled:to-black backdrop-blur-xl border border-white/30 active:enabled:scale-95 transition-all duration-150"
+                                className={cn(
+                                    "relative bg-gradient-to-b from-neutral-700 to-black text-white rounded-[10px] h-8 w-8 flex items-center justify-center cursor-pointer disabled:cursor-default disabled:from-neutral-600 disabled:to-black backdrop-blur-xl border border-white/30 active:enabled:scale-95 transition-all duration-150",
+                                    "shadow-[0_5px_14px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.24)]",
+                                )}
                                 onClick={handleActionClick}
                                 disabled={!isLoading && !value.trim()}
                             >
@@ -299,24 +459,41 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput(
 
             <AddDocumentsModal
                 open={docSelectorOpen}
+                keepMounted
                 onClose={() => setDocSelectorOpen(false)}
                 onSelect={handleAddDocsFromSelector}
-                breadcrumb={["Assistant", "Add Documents"]}
+                initialSelectedDocuments={attachedDocs}
+                externalUploadedDocuments={droppedDocuments}
+                initialTab={docSelectorInitialTab}
+                projectId={projectId}
+                breadcrumb={
+                    selectedWorkflow
+                        ? ["Assistant", selectedWorkflow.title, "Add Documents"]
+                        : ["Assistant", "Add Documents"]
+                }
             />
             <AssistantWorkflowModal
                 open={workflowModalOpen}
                 onClose={() => setWorkflowModalOpen(false)}
                 onSelect={(wf) => {
-                    setSelectedWorkflow({ id: wf.id, title: wf.title });
+                    setSelectedWorkflow({
+                        id: wf.id,
+                        title: wf.metadata.title,
+                    });
                     setWorkflowModalOpen(false);
                 }}
                 projectName={projectName}
                 projectCmNumber={projectCmNumber}
             />
-            <ApiKeyMissingModal
+            <ApiKeyMissingPopup
                 open={apiKeyModalProvider !== null}
                 provider={apiKeyModalProvider}
                 onClose={() => setApiKeyModalProvider(null)}
+            />
+            <UploadOverlay
+                open={isDraggingFiles}
+                warning={uploadWarning}
+                onWarningClose={() => setUploadWarning(null)}
             />
         </>
     );

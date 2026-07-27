@@ -12,6 +12,7 @@ build
 !.env.deploy.example
 
 *.log
+*.raw-llm-stream.json
 *.tsbuildinfo
 next-env.d.ts
 .DS_Store

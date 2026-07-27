@@ -2,35 +2,54 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Plus, Loader2, Play, ChevronDown, MessageSquare, Download, Users } from "lucide-react";
-import { HeaderSearchBtn } from "../shared/HeaderSearchBtn";
+import {
+    Plus,
+    Loader2,
+    Play,
+    ChevronDown,
+    MessageSquare,
+    MessageSquareX,
+    Download,
+    Users,
+    Upload,
+    X,
+    Pencil,
+    Trash2,
+    WandSparkles,
+} from "lucide-react";
 
 import {
     clearTabularCells,
+    deleteTabularReview,
     getTabularReview,
     getProject,
     getTabularReviewPeople,
+    listProjects,
     regenerateTabularCell,
     streamTabularGeneration,
     updateTabularReview,
+    uploadReviewDocument,
 } from "@/app/lib/mikeApi";
 import type {
     ColumnConfig,
-    MikeDocument,
-    MikeProject,
+    Document,
+    Project,
     TabularCell,
     TabularReview,
     TabularReviewRow,
+    Workflow,
 } from "../shared/types";
 import { AddColumnModal } from "./AddColumnModal";
-import { AddDocumentsModal } from "../shared/AddDocumentsModal";
-import { AddProjectDocsModal } from "../shared/AddProjectDocsModal";
-import { PeopleModal } from "../shared/PeopleModal";
-import { OwnerOnlyModal } from "../shared/OwnerOnlyModal";
-import { ApiKeyMissingModal } from "../shared/ApiKeyMissingModal";
-import { RenameableTitle } from "../shared/RenameableTitle";
-import { useAuth } from "@/contexts/AuthContext";
-import { useUserProfile } from "@/contexts/UserProfileContext";
+import { TRWorkflowModal } from "./TRWorkflowModal";
+import { AddDocumentsModal } from "../modals/AddDocumentsModal";
+import { AddProjectDocsModal } from "../modals/AddProjectDocsModal";
+import { PeopleModal } from "../modals/PeopleModal";
+import { OwnerOnlyPopup } from "../popups/OwnerOnlyPopup";
+import { ApiKeyMissingPopup } from "../popups/ApiKeyMissingPopup";
+import { ConfirmPopup } from "../popups/ConfirmPopup";
+import { HeaderActionsMenu } from "../shared/HeaderActionsMenu";
+import { useAuth } from "@/app/contexts/AuthContext";
+import { useUserProfile } from "@/app/contexts/UserProfileContext";
 import {
     getModelProvider,
     isModelAvailable,
@@ -40,8 +59,12 @@ import { TRSidePanel } from "./TRSidePanel";
 import { TRTable } from "./TRTable";
 import type { TRTableHandle } from "./TRTable";
 import { TRChatPanel } from "./TRChatPanel";
+import { TabularReviewDetailsModal } from "./TabularReviewDetailsModal";
 import { exportTabularReviewToExcel } from "./exportToExcel";
 import { useSidebar } from "@/app/contexts/SidebarContext";
+import { PageHeader } from "../shared/PageHeader";
+import { TableToolbar } from "../shared/TableToolbar";
+import { TabPillButton } from "@/app/components/ui/tab-pill-button";
 
 interface Props {
     reviewId: string;
@@ -51,9 +74,9 @@ interface Props {
 export function TRView({ reviewId, projectId }: Props) {
     const { setSidebarOpen } = useSidebar();
     const [review, setReview] = useState<TabularReview | null>(null);
-    const [project, setProject] = useState<MikeProject | null>(null);
+    const [project, setProject] = useState<Project | null>(null);
     const [cells, setCells] = useState<TabularCell[]>([]);
-    const [documents, setDocuments] = useState<MikeDocument[]>([]);
+    const [documents, setDocuments] = useState<Document[]>([]);
     const [rows, setRows] = useState<TabularReviewRow[]>([]);
     const [columns, setColumns] = useState<ColumnConfig[]>([]);
     const [loading, setLoading] = useState(true);
@@ -62,27 +85,47 @@ export function TRView({ reviewId, projectId }: Props) {
     const [savingColumnsConfig, setSavingColumnsConfig] = useState(false);
     const [addColOpen, setAddColOpen] = useState(false);
     const [addDocsOpen, setAddDocsOpen] = useState(false);
+    const [detailsOpen, setDetailsOpen] = useState(false);
+    const [availableProjects, setAvailableProjects] = useState<Project[]>([]);
     const [peopleModalOpen, setPeopleModalOpen] = useState(false);
+    const [workflowModalOpen, setWorkflowModalOpen] = useState(false);
+    const [applyingWorkflow, setApplyingWorkflow] = useState(false);
+    const [deleteReviewConfirmOpen, setDeleteReviewConfirmOpen] =
+        useState(false);
+    const [deleteReviewStatus, setDeleteReviewStatus] = useState<
+        "idle" | "deleting" | "deleted"
+    >("idle");
     const [ownerOnlyAction, setOwnerOnlyAction] = useState<string | null>(null);
     const { user } = useAuth();
     const [expandedCell, setExpandedCell] = useState<TabularCell | null>(null);
     const [expandedCellCitation, setExpandedCellCitation] = useState<
-        { quote: string; page: number; documentId?: string } | undefined
+        {
+            quote: string;
+            page?: number;
+            sheet?: string;
+            cell?: string;
+            citationRef: number;
+        } | undefined
     >(undefined);
     const [selectedRowIds, setSelectedRowIds] = useState<string[]>([]);
     const [actionsOpen, setActionsOpen] = useState(false);
     const [search, setSearch] = useState("");
+    const [dragOverReviewFiles, setDragOverReviewFiles] = useState(false);
+    const [uploadingDroppedFilenames, setUploadingDroppedFilenames] = useState<
+        string[]
+    >([]);
     const searchParams = useSearchParams();
-    const initialChatParamRef = useRef<string | null>(
-        searchParams.get("chat"),
-    );
+    const initialChatParamRef = useRef<string | null>(searchParams.get("chat"));
     const [chatOpen, setChatOpen] = useState(!!initialChatParamRef.current);
     const [selectedChatId, setSelectedChatId] = useState<string | null>(
         initialChatParamRef.current && initialChatParamRef.current !== "new"
             ? initialChatParamRef.current
             : null,
     );
-    const [highlightedCell, setHighlightedCell] = useState<{ colIdx: number; rowIdx: number } | null>(null);
+    const [highlightedCell, setHighlightedCell] = useState<{
+        colIdx: number;
+        rowIdx: number;
+    } | null>(null);
     const [apiKeyModalProvider, setApiKeyModalProvider] =
         useState<ModelProvider | null>(null);
     const actionsRef = useRef<HTMLDivElement>(null);
@@ -124,7 +167,7 @@ export function TRView({ reviewId, projectId }: Props) {
                 setReview(review);
                 setCells(cells);
                 setDocuments(documents);
-                setRows(rows);
+                setRows(rows ?? []);
                 setColumns(review.columns_config || []);
             }),
         ];
@@ -133,6 +176,12 @@ export function TRView({ reviewId, projectId }: Props) {
                 getProject(projectId)
                     .then(setProject)
                     .catch(() => {}),
+            );
+        } else {
+            fetches.push(
+                listProjects()
+                    .then(setAvailableProjects)
+                    .catch(() => setAvailableProjects([])),
             );
         }
         Promise.all(fetches).finally(() => setLoading(false));
@@ -161,7 +210,7 @@ export function TRView({ reviewId, projectId }: Props) {
         }
     }
 
-    async function handleAddDocuments(newDocs: MikeDocument[]) {
+    async function handleAddDocuments(newDocs: Document[]) {
         const toAdd = newDocs.filter(
             (d) => !documents.some((existing) => existing.id === d.id),
         );
@@ -179,13 +228,46 @@ export function TRView({ reviewId, projectId }: Props) {
         setReview(refreshed.review);
         setCells(refreshed.cells);
         setDocuments(refreshed.documents);
-        setRows(refreshed.rows);
+        setRows(refreshed.rows ?? []);
+    }
+
+    function hasFilePayload(dt: DataTransfer): boolean {
+        return Array.from(dt.types).includes("Files");
+    }
+
+    async function handleDropReviewFiles(files: File[]) {
+        if (files.length === 0) return;
+        setUploadingDroppedFilenames(files.map((file) => file.name));
+        try {
+            const uploaded: Document[] = [];
+            const documentIds = documents.map((document) => document.id);
+            for (const file of files) {
+                const document = await uploadReviewDocument(reviewId, file, {
+                    projectId,
+                    documentIds,
+                    columnsConfig: columns,
+                });
+                uploaded.push(document);
+                documentIds.push(document.id);
+            }
+            await handleAddDocuments(uploaded);
+        } catch (err) {
+            console.error("Tabular review document drop upload failed", err);
+        } finally {
+            setUploadingDroppedFilenames([]);
+        }
     }
 
     async function handleRegenerateCell(rowId: string, colIndex: number) {
+        if (apiKeys && !isModelAvailable(tabularModel, apiKeys)) {
+            setApiKeyModalProvider(getModelProvider(tabularModel));
+            return;
+        }
+
         setCells((prev) =>
             prev.map((c) =>
-                (c.row_id ?? c.document_id) === rowId && c.column_index === colIndex
+                (c.row_id ?? c.document_id) === rowId &&
+                c.column_index === colIndex
                     ? { ...c, status: "generating" as const, content: null }
                     : c,
             ),
@@ -203,7 +285,8 @@ export function TRView({ reviewId, projectId }: Props) {
             );
             setCells((prev) =>
                 prev.map((c) =>
-                    (c.row_id ?? c.document_id) === rowId && c.column_index === colIndex
+                    (c.row_id ?? c.document_id) === rowId &&
+                    c.column_index === colIndex
                         ? { ...c, status: "done" as const, content: result }
                         : c,
                 ),
@@ -217,7 +300,8 @@ export function TRView({ reviewId, projectId }: Props) {
             console.error("Regeneration failed", err);
             setCells((prev) =>
                 prev.map((c) =>
-                    (c.row_id ?? c.document_id) === rowId && c.column_index === colIndex
+                    (c.row_id ?? c.document_id) === rowId &&
+                    c.column_index === colIndex
                         ? { ...c, status: "error" as const }
                         : c,
                 ),
@@ -234,48 +318,62 @@ export function TRView({ reviewId, projectId }: Props) {
         // If columns changed since last save, update the review first
         if (columns.length === 0) return;
 
-        if (apiKeys && !isModelAvailable(tabularModel, apiKeys)) {
-            setApiKeyModalProvider(getModelProvider(tabularModel));
-            return;
-        }
-
         setGenerating(true);
-
-        // Optimistically set empty/pending/error cells to generating (skip done cells)
-        setCells((prev) =>
-            rows.flatMap((row) =>
-                columns.map((col) => {
-                    const existing = prev.find(
-                        (c) =>
-                            (c.row_id ?? c.document_id) === row.id &&
-                            c.column_index === col.index,
-                    );
-                    if (existing?.status === "done" && existing?.content) {
-                        return existing;
-                    }
-                    return existing
-                        ? {
-                              ...existing,
-                              status: "generating" as const,
-                              content: null,
-                          }
-                        : {
-                              id: `${row.id}-${col.index}`,
-                              review_id: reviewId,
-                              row_id: row.id,
-                              document_id: row.document_id,
-                              column_index: col.index,
-                              content: null,
-                              status: "generating" as const,
-                              created_at: new Date().toISOString(),
-                          };
-                }),
-            ),
-        );
 
         try {
             const response = await streamTabularGeneration(reviewId);
+            if (!response.ok) {
+                const payload = await response.json().catch(() => null);
+                const provider =
+                    payload &&
+                    ["claude", "gemini", "openai"].includes(payload.provider)
+                        ? (payload.provider as ModelProvider)
+                        : getModelProvider(tabularModel);
+                if (payload?.code === "missing_api_key" && provider) {
+                    setApiKeyModalProvider(provider);
+                }
+                throw new Error(
+                    payload?.detail ?? `Generation failed: ${response.status}`,
+                );
+            }
             if (!response.body) throw new Error("No body");
+
+            // Optimistically set empty/pending/error cells to generating (skip done cells)
+            setCells((prev) =>
+                (rows.length
+                    ? rows
+                    : documents.map((document) => ({
+                          id: document.id,
+                          document_id: document.id,
+                      }))).flatMap((row) =>
+                    columns.map((col) => {
+                        const existing = prev.find(
+                            (c) =>
+                                (c.row_id ?? c.document_id) === row.id &&
+                                c.column_index === col.index,
+                        );
+                        if (existing?.status === "done" && existing?.content) {
+                            return existing;
+                        }
+                        return existing
+                            ? {
+                                  ...existing,
+                                  status: "generating" as const,
+                                  content: null,
+                              }
+                            : {
+                                  id: `${row.id}-${col.index}`,
+                                  review_id: reviewId,
+                                  row_id: row.id,
+                                  document_id: row.document_id,
+                                  column_index: col.index,
+                                  content: null,
+                                  status: "generating" as const,
+                                  created_at: new Date().toISOString(),
+                              };
+                    }),
+                ),
+            );
 
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
@@ -297,8 +395,9 @@ export function TRView({ reviewId, projectId }: Props) {
                         if (data.type === "cell_update") {
                             setCells((prev) =>
                                 prev.map((c) =>
-                                    (c.row_id ?? c.document_id) ===
-                                        (data.row_id ?? data.document_id) &&
+                                    ((data.row_id && c.row_id === data.row_id) ||
+                                        (!data.row_id &&
+                                            c.document_id === data.document_id)) &&
                                     c.column_index === data.column_index
                                         ? {
                                               ...c,
@@ -330,7 +429,12 @@ export function TRView({ reviewId, projectId }: Props) {
         setColumns(newCols);
         setCells((prev) => [
             ...prev,
-            ...rows
+            ...(rows.length
+                ? rows
+                : documents.map((document) => ({
+                      id: document.id,
+                      document_id: document.id,
+                  })))
                 .filter((row) =>
                     normalizedColumns.some(
                         (column) =>
@@ -419,35 +523,51 @@ export function TRView({ reviewId, projectId }: Props) {
     }
 
     async function handleDeleteDocuments() {
-        const removedDocIds = rows
-            .filter((row) => selectedRowIds.includes(row.id))
-            .flatMap((row) => row.source_document_ids);
-        const remaining = documents.filter(
-            (d) => !removedDocIds.includes(d.id),
-        );
+        const selectedRowIds = [...selectedDocIds];
+        if (selectedRowIds.length === 0) return;
+        const idsToDelete = rows.length
+            ? rows
+                  .filter((row) => selectedRowIds.includes(row.id))
+                  .flatMap((row) => row.source_document_ids ?? [])
+            : selectedRowIds;
+        const previousDocuments = documents;
+        const previousCells = cells;
+        const previousRows = rows;
+        const remaining = documents.filter((d) => !idsToDelete.includes(d.id));
         setDocuments(remaining);
         setRows((prev) => prev.filter((row) => !selectedRowIds.includes(row.id)));
         setCells((prev) =>
-            prev.filter((c) => !selectedRowIds.includes(c.row_id ?? c.document_id ?? "")),
+            prev.filter(
+                (cell) =>
+                    !selectedRowIds.includes(cell.row_id ?? cell.document_id ?? ""),
+            ),
         );
         setSelectedRowIds([]);
         setActionsOpen(false);
-        await updateTabularReview(reviewId, {
-            document_ids: remaining.map((d) => d.id),
-            columns_config: columns,
-        });
-        const refreshed = await getTabularReview(reviewId);
-        setCells(refreshed.cells);
-        setDocuments(refreshed.documents);
-        setRows(refreshed.rows);
+        try {
+            await updateTabularReview(reviewId, {
+                document_ids: remaining.map((d) => d.id),
+                columns_config: columns,
+            });
+            const refreshed = await getTabularReview(reviewId);
+            setReview(refreshed.review);
+            setCells(refreshed.cells);
+            setDocuments(refreshed.documents);
+            setRows(refreshed.rows ?? []);
+        } catch (err) {
+            setDocuments(previousDocuments);
+            setCells(previousCells);
+            setRows(previousRows);
+            setSelectedDocIds(selectedRowIds);
+            console.error("Failed to delete tabular review documents", err);
+        }
     }
 
-    async function handleClearResults() {
-        const rowIds = [...selectedRowIds];
-        if (rowIds.length === 0) return;
+    async function clearResultsForDocuments(docIds: string[]) {
+        if (docIds.length === 0) return;
         setCells((prev) =>
             prev.map((c) =>
-                rowIds.includes(c.row_id ?? c.document_id ?? "")
+                docIds.includes(c.row_id ?? c.document_id ?? "")
                     ? { ...c, content: null, status: "pending" }
                     : c,
             ),
@@ -457,232 +577,489 @@ export function TRView({ reviewId, projectId }: Props) {
         await clearTabularCells(reviewId, rowIds);
     }
 
-    async function handleTitleCommit(newTitle: string) {
-        if (!newTitle || newTitle === review?.title) return;
-        setReview((prev) => (prev ? { ...prev, title: newTitle } : prev));
-        await updateTabularReview(reviewId, { title: newTitle });
+    async function handleClearResults() {
+        await clearResultsForDocuments([...selectedDocIds]);
     }
 
+    async function handleClearAllResults() {
+        await clearResultsForDocuments(
+            rows.length ? rows.map((row) => row.id) : documents.map((document) => document.id),
+        );
+    }
+
+    function requestReviewDetails() {
+        if (review?.is_owner === false) {
+            setOwnerOnlyAction("edit tabular review details");
+            return;
+        }
+        setDetailsOpen(true);
+    }
+
+    async function handleDetailsSave(values: {
+        title: string;
+        projectId?: string | null;
+    }) {
+        if (!review || review.is_owner === false) {
+            setOwnerOnlyAction("edit tabular review details");
+            return;
+        }
+        const updated = await updateTabularReview(reviewId, {
+            title: values.title,
+            project_id: values.projectId ?? null,
+        });
+        setReview((prev) =>
+            prev
+                ? {
+                      ...prev,
+                      ...updated,
+                  }
+                : updated,
+        );
+        if (!projectId && updated.project_id) {
+            setDetailsOpen(false);
+            router.push(
+                `/projects/${updated.project_id}/tabular-reviews/${reviewId}`,
+            );
+        }
+    }
+
+    function requestReviewDelete() {
+        if (review?.is_owner === false) {
+            setOwnerOnlyAction("delete this tabular review");
+            return;
+        }
+        setDeleteReviewStatus("idle");
+        setDeleteReviewConfirmOpen(true);
+    }
+
+    async function confirmReviewDelete() {
+        if (deleteReviewStatus === "deleting") return;
+        setDeleteReviewStatus("deleting");
+        try {
+            await deleteTabularReview(reviewId);
+            setDeleteReviewStatus("deleted");
+            setTimeout(() => {
+                router.push(
+                    projectId
+                        ? `/projects/${projectId}/tabular-reviews`
+                        : "/tabular-reviews",
+                );
+            }, 250);
+        } catch (err) {
+            setDeleteReviewStatus("idle");
+            console.error("Failed to delete tabular review", err);
+        }
+    }
+
+    function requestWorkflow() {
+        if (review?.is_owner === false) {
+            setOwnerOnlyAction("apply a workflow");
+            return;
+        }
+        setWorkflowModalOpen(true);
+    }
+
+    async function handleApplyWorkflow(workflow: Workflow) {
+        if (!workflow.columns_config?.length) return;
+        const nextColumns = workflow.columns_config.map((column, index) => ({
+            ...column,
+            index,
+        }));
+        const previousColumns = columns;
+        const previousCells = cells;
+        setApplyingWorkflow(true);
+        setColumns(nextColumns);
+        setCells([]);
+        try {
+            await saveColumnsConfig(nextColumns);
+            if (documents.length > 0) {
+                try {
+                    await clearTabularCells(
+                        reviewId,
+                        rows.length
+                            ? rows.map((row) => row.id)
+                            : documents.map((document) => document.id),
+                    );
+                } catch (err) {
+                    console.error("Failed to clear old tabular cells", err);
+                }
+            }
+            setWorkflowModalOpen(false);
+        } catch (err) {
+            setColumns(previousColumns);
+            setCells(previousCells);
+            console.error("Failed to apply workflow", err);
+        } finally {
+            setApplyingWorkflow(false);
+        }
+    }
+
+    const tableDocuments: Document[] = rows.length
+        ? rows.map((row) => {
+              const source = documents.find((document) =>
+                  (row.source_document_ids ?? []).includes(document.id),
+              );
+              return {
+                  ...(source ?? {}),
+                  id: row.id,
+                  filename: row.label,
+              } as Document;
+          })
+        : documents;
+    const tableCells = rows.length
+        ? cells.map((cell) => ({
+              ...cell,
+              document_id: cell.row_id ?? cell.document_id,
+          }))
+        : cells;
     const q = search.toLowerCase();
-    const filteredRows = q
-        ? rows.filter((row) => row.label.toLowerCase().includes(q))
-        : rows;
+    const filteredDocuments = q
+        ? tableDocuments.filter((d) => d.filename.toLowerCase().includes(q))
+        : tableDocuments;
 
     return (
-        <div className="flex h-full overflow-hidden bg-white">
+        <div className="flex h-full overflow-hidden">
             <div className="flex flex-1 flex-col overflow-hidden">
                 {/* Header */}
-                <div className="bg-white px-8 py-4 flex items-start justify-between shrink-0 gap-4">
-                    <div className="flex items-center gap-1.5 text-2xl font-medium font-serif">
-                        {projectId && (
-                            <>
-                                <button
-                                    onClick={() => router.push("/projects")}
-                                    className="text-gray-500 hover:text-gray-700 transition-colors"
-                                >
-                                    Projects
-                                </button>
-                                <span className="text-gray-300">›</span>
-                                <button
-                                    onClick={() =>
-                                        router.push(`/projects/${projectId}`)
-                                    }
-                                    className="text-gray-500 hover:text-gray-700 transition-colors"
-                                >
-                                    {loading ? (
-                                        <div className="h-6 w-32 rounded bg-gray-100 animate-pulse" />
+                <PageHeader
+                    shrink
+                    breadcrumbs={[
+                        ...(projectId
+                            ? [
+                                  {
+                                      label: "Projects",
+                                      onClick: () => router.push("/projects"),
+                                  },
+                                  loading
+                                      ? {
+                                            loading: true,
+                                            skeletonClassName: "w-32",
+                                            onClick: () =>
+                                                router.push(
+                                                    `/projects/${projectId}/tabular-reviews`,
+                                                ),
+                                            title: "Back to project",
+                                        }
+                                      : {
+                                            label: project?.name ?? "",
+                                            onClick: () =>
+                                                router.push(
+                                                    `/projects/${projectId}/tabular-reviews`,
+                                                ),
+                                            title: "Back to project",
+                                        },
+                              ]
+                            : [
+                                  {
+                                      label: "Tabular Reviews",
+                                      onClick: () =>
+                                          router.push("/tabular-reviews"),
+                                      title: "Back to Tabular Reviews",
+                                  },
+                              ]),
+                        loading
+                            ? {
+                                  loading: true,
+                                  skeletonClassName: "w-40",
+                              }
+                            : {
+                                  label: review?.title || "Untitled Review",
+                              },
+                    ]}
+                    actionGroups={[
+                        [
+                            {
+                                type: "search",
+                                value: search,
+                                onChange: setSearch,
+                                placeholder: "Search documents…",
+                            },
+                            !projectId
+                                ? {
+                                      onClick: () => setPeopleModalOpen(true),
+                                      disabled: loading,
+                                      iconOnly: true,
+                                      title: "People with access",
+                                      icon: <Users className="h-4 w-4" />,
+                                  }
+                                : null,
+                            {
+                                type: "custom",
+                                render: (
+                                    <HeaderActionsMenu
+                                        items={[
+                                            {
+                                                label: "Edit details",
+                                                icon: Pencil,
+                                                onSelect: requestReviewDetails,
+                                            },
+                                            {
+                                                label: "Apply workflow",
+                                                icon: WandSparkles,
+                                                onSelect: requestWorkflow,
+                                            },
+                                            {
+                                                label: "Export",
+                                                icon: Download,
+                                                onSelect: () =>
+                                                    exportTabularReviewToExcel({
+                                                        reviewTitle:
+                                                            review?.title ||
+                                                            "Tabular Review",
+                                                        columns,
+                                                        documents,
+                                                        cells,
+                                                    }),
+                                                disabled:
+                                                    columns.length === 0 ||
+                                                    documents.length === 0,
+                                            },
+                                            {
+                                                label: "Clear results",
+                                                icon: X,
+                                                onSelect: handleClearAllResults,
+                                                disabled:
+                                                    documents.length === 0,
+                                            },
+                                            {
+                                                label: "Delete",
+                                                icon: Trash2,
+                                                onSelect: requestReviewDelete,
+                                                variant: "danger",
+                                            },
+                                        ]}
+                                    />
+                                ),
+                            },
+                        ],
+                        {
+                            actions: [
+                                {
+                                    onClick: () => setAddDocsOpen(true),
+                                    disabled: loading || savingColumnsConfig,
+                                    title: "Add documents",
+                                    icon: <Upload className="h-4 w-4" />,
+                                    label: (
+                                        <span className="hidden sm:inline">
+                                            Documents
+                                        </span>
+                                    ),
+                                },
+                            ],
+                        },
+                        {
+                            actions: [
+                                {
+                                    onClick: handleGenerate,
+                                    disabled:
+                                        generating ||
+                                        columns.length === 0 ||
+                                        documents.length === 0 ||
+                                        savingColumnsConfig,
+                                    icon: generating ? (
+                                        <Loader2 className="h-4 w-4 animate-spin" />
                                     ) : (
-                                        <>
-                                            {project?.name ?? ""}
-                                            {project?.cm_number && (
-                                                <span className="ml-1 text-gray-400">
-                                                    (#{project.cm_number})
-                                                </span>
-                                            )}
-                                        </>
-                                    )}
-                                </button>
-                                <span className="text-gray-300">›</span>
-                                <button
-                                    onClick={() =>
-                                        router.push(
-                                            `/projects/${projectId}?tab=reviews`,
-                                        )
-                                    }
-                                    className="text-gray-500 hover:text-gray-700 transition-colors"
-                                >
-                                    Tabular Reviews
-                                </button>
-                            </>
-                        )}
-                        {!projectId && (
-                            <button
-                                onClick={() => router.push("/tabular-reviews")}
-                                className="text-gray-500 hover:text-gray-700 transition-colors"
-                            >
-                                Tabular Reviews
-                            </button>
-                        )}
-                        <span className="text-gray-300">›</span>
-                        {loading ? (
-                            <div className="h-6 w-40 rounded bg-gray-100 animate-pulse" />
-                        ) : (
-                            <RenameableTitle
-                                value={review?.title || "Untitled Review"}
-                                onCommit={handleTitleCommit}
-                            />
-                        )}
-                    </div>
-                    {!loading && (
-                        <div className="flex items-center gap-2">
-                            <HeaderSearchBtn value={search} onChange={setSearch} placeholder="Search documents…" />
-                            {!projectId && (
-                                <button
-                                    onClick={() => setPeopleModalOpen(true)}
-                                    disabled={loading}
-                                    className={`flex h-8 w-8 items-center justify-center text-sm transition-colors ${
-                                        loading
-                                            ? "text-gray-300 cursor-default"
-                                            : "text-gray-500 hover:text-gray-900 cursor-pointer"
-                                    }`}
-                                    title="People with access"
-                                    aria-label="People with access"
-                                >
-                                    <Users className="h-4 w-4" />
-                                </button>
-                            )}
-                            <button
-                                onClick={() =>
-                                    exportTabularReviewToExcel({
-                                        reviewTitle: review?.title || "Tabular Review",
-                                        columns,
-                                        rows,
-                                        cells,
-                                    })
-                                }
-                                disabled={columns.length === 0 || rows.length === 0}
-                                title="Export to Excel"
-                                className={`flex h-8 items-center justify-center gap-1.5 px-3 text-sm transition-colors ${
-                                    columns.length === 0 || rows.length === 0
-                                        ? "text-gray-300 cursor-default"
-                                        : "text-gray-700 hover:text-gray-900 cursor-pointer"
-                                }`}
-                            >
-                                <Download className="h-4 w-4" />
-                                Export
-                            </button>
-                            <button
-                                onClick={handleGenerate}
-                                disabled={
-                                    generating ||
-                                    columns.length === 0 ||
-                                    rows.length === 0 ||
-                                    savingColumnsConfig
-                                }
-                                className={`flex h-8 items-center justify-center gap-1.5 px-3 text-sm transition-colors ${
-                                    generating ||
-                                    columns.length === 0 ||
-                                    rows.length === 0 ||
-                                    savingColumnsConfig
-                                        ? "text-gray-300 cursor-default"
-                                        : "text-gray-700 hover:text-gray-900 cursor-pointer"
-                                }`}
-                            >
-                                {generating ? (
-                                    <Loader2 className="h-4 w-4 animate-spin" />
-                                ) : (
-                                    <Play className="h-4 w-4" />
-                                )}
-                                {generating ? "Running…" : "Run"}
-                            </button>
-                        </div>
-                    )}
-                </div>
+                                        <Play className="h-4 w-4" />
+                                    ),
+                                    label: (
+                                        <span className="hidden sm:inline">
+                                            {generating ? "Running…" : "Run"}
+                                        </span>
+                                    ),
+                                },
+                            ],
+                        },
+                        {
+                            actions: [
+                                {
+                                    onClick: () => {
+                                        if (!chatOpen) setSidebarOpen(false);
+                                        if (chatOpen) setSelectedChatId(null);
+                                        setChatOpen((v) => !v);
+                                    },
+                                    disabled:
+                                        loading ||
+                                        columns.length === 0 ||
+                                        documents.length === 0,
+                                    title: chatOpen
+                                        ? "Close chat"
+                                        : "Open chat",
+                                    icon: chatOpen ? (
+                                        <MessageSquareX className="h-4 w-4" />
+                                    ) : (
+                                        <MessageSquare className="h-4 w-4" />
+                                    ),
+                                    label: (
+                                        <span className="hidden sm:inline">
+                                            Chat
+                                        </span>
+                                    ),
+                                },
+                            ],
+                        },
+                    ]}
+                />
 
-                {/* Toolbar */}
-                <div className="flex items-center h-10 px-8 border-b border-gray-200 gap-4">
-                    <button
-                        onClick={() => {
-                            if (!chatOpen) setSidebarOpen(false);
-                            if (chatOpen) setSelectedChatId(null);
-                            setChatOpen((v) => !v);
-                        }}
-                        disabled={loading || columns.length === 0 || rows.length === 0}
-                        className={`flex items-center gap-1 text-xs font-medium transition-colors ${
-                            loading || columns.length === 0 || rows.length === 0
-                                ? "text-gray-300 cursor-default"
-                                : "text-gray-700 hover:text-gray-900"
+                {/* Toolbar + table column, chat panel beside it */}
+                <div className="flex flex-1 overflow-hidden">
+                    {/* On mobile the chat panel replaces the table entirely */}
+                    <div
+                        className={`flex flex-1 flex-col overflow-hidden ${
+                            chatOpen ? "max-md:hidden" : ""
                         }`}
                     >
-                        <MessageSquare className="h-3.5 w-3.5" />
-                        Assistant in Tabular Review
-                    </button>
-                    <div className="ml-auto flex items-center gap-4">
-                        {selectedRowIds.length > 0 && (
-                            <div ref={actionsRef} className="relative">
-                                <button
-                                    onClick={() => setActionsOpen((v) => !v)}
-                                    className="flex items-center gap-1 text-xs font-medium text-gray-600 hover:text-gray-900 transition-colors"
-                                >
-                                    Actions
-                                    <ChevronDown className="h-3.5 w-3.5" />
-                                </button>
-                                {actionsOpen && (
-                                    <div className="absolute top-full right-0 mt-1 w-36 rounded-lg border border-gray-100 bg-white shadow-lg z-50 overflow-hidden">
-                                        <button
-                                            onClick={handleClearResults}
-                                            className="w-full px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50 transition-colors"
+                        <TableToolbar
+                            items={[]}
+                            active="table"
+                            onChange={() => undefined}
+                            actions={
+                                <div className="flex items-center gap-1.5">
+                                    {loading ? (
+                                        <div className="h-3 w-24 rounded bg-gray-100 animate-pulse" />
+                                    ) : null}
+                                    {!loading && selectedDocIds.length > 0 && (
+                                        <>
+                                            {/* Desktop: compact Actions menu */}
+                                            <div
+                                                ref={actionsRef}
+                                                className="relative max-md:hidden"
+                                            >
+                                                <TabPillButton
+                                                    onClick={() =>
+                                                        setActionsOpen(
+                                                            (v) => !v,
+                                                        )
+                                                    }
+                                                >
+                                                    Actions
+                                                    <ChevronDown className="h-3.5 w-3.5" />
+                                                </TabPillButton>
+                                                {actionsOpen && (
+                                                    <div className="absolute top-full right-0 mt-1 w-36 rounded-lg border border-gray-100 bg-white shadow-lg z-50 overflow-hidden">
+                                                        <button
+                                                            onClick={
+                                                                handleClearResults
+                                                            }
+                                                            className="w-full px-3 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50 transition-colors"
+                                                        >
+                                                            Clear results
+                                                        </button>
+                                                        <button
+                                                            onClick={
+                                                                handleDeleteDocuments
+                                                            }
+                                                            className="w-full px-3 py-1.5 text-left text-xs text-red-600 hover:bg-red-50 transition-colors"
+                                                        >
+                                                            Delete
+                                                        </button>
+                                                    </div>
+                                                )}
+                                            </div>
+                                            {/* Mobile (toolbar dropdown): flattened entries */}
+                                            <TabPillButton
+                                                onClick={handleClearResults}
+                                                className="md:hidden"
+                                            >
+                                                Clear results
+                                            </TabPillButton>
+                                            <TabPillButton
+                                                onClick={handleDeleteDocuments}
+                                                className="md:hidden text-red-600"
+                                            >
+                                                Delete
+                                            </TabPillButton>
+                                        </>
+                                    )}
+                                    {!loading && (
+                                        <TabPillButton
+                                            onClick={() => setAddColOpen(true)}
+                                            disabled={
+                                                savingColumn ||
+                                                savingColumnsConfig
+                                            }
                                         >
-                                            Clear results
-                                        </button>
-                                        <button
-                                            onClick={handleDeleteDocuments}
-                                            className="w-full px-3 py-1.5 text-left text-xs text-red-600 hover:bg-red-50 transition-colors"
-                                        >
-                                            Delete
-                                        </button>
-                                    </div>
-                                )}
-                            </div>
-                        )}
-                        <button
-                            onClick={() => setAddDocsOpen(true)}
-                            disabled={loading || savingColumnsConfig}
-                            className={`flex items-center gap-1 text-xs font-medium transition-colors ${
-                                loading || savingColumnsConfig
-                                    ? "text-gray-300 cursor-default"
-                                    : "text-gray-700 hover:text-gray-900"
-                            }`}
-                        >
-                            <Plus className="h-3.5 w-3.5" />
-                            Add Documents
-                        </button>
-                        <button
-                            onClick={() => setAddColOpen(true)}
-                            disabled={
-                                loading || savingColumn || savingColumnsConfig
+                                            <Plus className="h-3.5 w-3.5" />
+                                            Add Columns
+                                        </TabPillButton>
+                                    )}
+                                </div>
                             }
-                            className={`flex items-center gap-1 text-xs font-medium transition-colors ${
-                                loading || savingColumn || savingColumnsConfig
-                                    ? "text-gray-300 cursor-default"
-                                    : "text-gray-700 hover:text-gray-900"
-                            }`}
+                        />
+                        <div
+                            className="relative flex flex-1 overflow-hidden"
+                            onDragOver={(e) => {
+                                if (!hasFilePayload(e.dataTransfer)) return;
+                                e.preventDefault();
+                                e.dataTransfer.dropEffect = "copy";
+                                setDragOverReviewFiles(true);
+                            }}
+                            onDragLeave={(e) => {
+                                if (
+                                    !e.currentTarget.contains(
+                                        e.relatedTarget as Node,
+                                    )
+                                ) {
+                                    setDragOverReviewFiles(false);
+                                }
+                            }}
+                            onDrop={(e) => {
+                                if (!hasFilePayload(e.dataTransfer)) return;
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setDragOverReviewFiles(false);
+                                void handleDropReviewFiles(
+                                    Array.from(e.dataTransfer.files),
+                                );
+                            }}
                         >
-                            <Plus className="h-3.5 w-3.5" />
-                            Add Columns
-                        </button>
+                            <TRTable
+                                ref={tableRef}
+                                loading={loading}
+                                columns={columns}
+                                documents={filteredDocuments}
+                                cells={tableCells}
+                                highlightedCell={highlightedCell}
+                                savingColumn={savingColumn}
+                                savingColumnsConfig={savingColumnsConfig}
+                                selectedDocIds={selectedDocIds}
+                                uploadingFilenames={uploadingDroppedFilenames}
+                                dragOverFiles={dragOverReviewFiles}
+                                onSelectionChange={setSelectedDocIds}
+                                onExpand={(cell) => {
+                                    setExpandedCell(cell);
+                                    setExpandedCellCitation(undefined);
+                                }}
+                                onCitationClick={(
+                                    cell,
+                                    page,
+                                    quote,
+                                    citationRef,
+                                    sheet,
+                                    citationCell,
+                                ) => {
+                                    setExpandedCell(cell);
+                                    setExpandedCellCitation({
+                                        quote,
+                                        page,
+                                        sheet,
+                                        cell: citationCell,
+                                        citationRef,
+                                    });
+                                }}
+                                onUpdateColumn={handleUpdateColumn}
+                                onDeleteColumn={handleDeleteColumn}
+                                onAddColumn={() => setAddColOpen(true)}
+                                onAddDocuments={() => setAddDocsOpen(true)}
+                            />
+                        </div>
                     </div>
-                </div>
-
-                {/* Table area */}
-                <div className="flex flex-1 overflow-hidden">
                     {chatOpen && (
                         <TRChatPanel
                             reviewId={reviewId}
                             reviewTitle={review?.title ?? null}
                             projectName={project?.name ?? null}
                             columns={columns}
-                            documents={documents}
+                            documents={tableDocuments}
                             onCitationClick={handleTabularCitationClick}
                             onClose={() => {
                                 setSelectedChatId(null);
@@ -692,49 +1069,18 @@ export function TRView({ reviewId, projectId }: Props) {
                             onChatIdChange={setSelectedChatId}
                         />
                     )}
-                    <TRTable
-                        ref={tableRef}
-                        loading={loading}
-                        columns={columns}
-                        rows={filteredRows}
-                        cells={cells}
-                        highlightedCell={highlightedCell}
-                        savingColumn={savingColumn}
-                        savingColumnsConfig={savingColumnsConfig}
-                        selectedRowIds={selectedRowIds}
-                        onSelectionChange={setSelectedRowIds}
-                        onExpand={(cell) => {
-                            setExpandedCell(cell);
-                            setExpandedCellCitation(undefined);
-                        }}
-                        onCitationClick={(cell, page, quote, documentId) => {
-                            const rowId = cell.row_id ?? cell.document_id ?? "";
-                            const row = rows.find((candidate) => candidate.id === rowId);
-                            setExpandedCell(cell);
-                            if (row?.row_type === "folder" && !documentId) {
-                                setExpandedCellCitation(undefined);
-                                return;
-                            }
-                            setExpandedCellCitation({ quote, page, documentId });
-                        }}
-                        onUpdateColumn={handleUpdateColumn}
-                        onDeleteColumn={handleDeleteColumn}
-                        onAddColumn={() => setAddColOpen(true)}
-                        onAddDocuments={() => setAddDocsOpen(true)}
-                    />
                 </div>
             </div>
 
             {/* Cell detail side panel */}
             {expandedCell &&
                 (() => {
-                    const expandedRowId = expandedCell.row_id ?? expandedCell.document_id ?? "";
-                    const expandedRow = rows.find((row) => row.id === expandedRowId);
-                    const sourceDocIds =
-                        expandedRow?.source_document_ids ??
-                        (expandedCell.document_id ? [expandedCell.document_id] : []);
-                    const sourceDocs = documents.filter((d) =>
-                        sourceDocIds.includes(d.id),
+                    const expandedRow = rows.find(
+                        (row) => row.id === (expandedCell.row_id ?? expandedCell.document_id),
+                    );
+                    const expandedDoc = documents.find((document) =>
+                        (expandedRow?.source_document_ids ?? [expandedCell.document_id])
+                            .includes(document.id),
                     );
                     const expandedDoc =
                         (expandedCellCitation?.documentId
@@ -752,19 +1098,27 @@ export function TRView({ reviewId, projectId }: Props) {
                         <TRSidePanel
                             cell={expandedCell}
                             document={expandedDoc}
-                            documents={sourceDocs.length ? sourceDocs : documents}
+                            documents={documents}
                             column={expandedCol}
                             columns={columns}
                             onClose={() => {
                                 setExpandedCell(null);
                                 setExpandedCellCitation(undefined);
                             }}
-                            onNavigate={(columnIndex) => {
+                            onNavigate={(documentId, columnIndex) => {
+                                const rowId =
+                                    rows.find(
+                                        (row) =>
+                                            row.id === documentId ||
+                                            (row.source_document_ids ?? []).includes(
+                                                documentId,
+                                            ),
+                                    )?.id ?? documentId;
                                 const nextCell = cells.find(
-                                    (c) =>
-                                        (c.row_id ?? c.document_id) ===
-                                            expandedRowId &&
-                                        c.column_index === columnIndex,
+                                    (candidate) =>
+                                        (candidate.row_id ?? candidate.document_id) ===
+                                            rowId &&
+                                        candidate.column_index === columnIndex,
                                 );
                                 if (nextCell) {
                                     setExpandedCell(nextCell);
@@ -773,14 +1127,16 @@ export function TRView({ reviewId, projectId }: Props) {
                             }}
                             onRegenerate={() =>
                                 handleRegenerateCell(
-                                    expandedRowId,
+                                    expandedCell.row_id ?? expandedCell.document_id ?? "",
                                     expandedCell.column_index,
                                 )
                             }
                             displayDocument={expandedCellCitation !== undefined}
                             citationQuote={expandedCellCitation?.quote}
                             citationPage={expandedCellCitation?.page}
-                            citationDocumentId={expandedCellCitation?.documentId}
+                            citationSheet={expandedCellCitation?.sheet}
+                            citationCell={expandedCellCitation?.cell}
+                            citationRef={expandedCellCitation?.citationRef}
                         />
                     );
                 })()}
@@ -796,9 +1152,7 @@ export function TRView({ reviewId, projectId }: Props) {
                 <AddProjectDocsModal
                     open={addDocsOpen}
                     onClose={() => setAddDocsOpen(false)}
-                    onSelect={(docs: MikeDocument[]) =>
-                        handleAddDocuments(docs)
-                    }
+                    onSelect={(docs: Document[]) => handleAddDocuments(docs)}
                     breadcrumb={[
                         "Projects",
                         project.name +
@@ -816,9 +1170,7 @@ export function TRView({ reviewId, projectId }: Props) {
                 <AddDocumentsModal
                     open={addDocsOpen}
                     onClose={() => setAddDocsOpen(false)}
-                    onSelect={(docs: MikeDocument[]) =>
-                        handleAddDocuments(docs)
-                    }
+                    onSelect={(docs: Document[]) => handleAddDocuments(docs)}
                     breadcrumb={[
                         "Tabular Reviews",
                         ...(review ? [review.title || "Untitled Review"] : []),
@@ -826,6 +1178,16 @@ export function TRView({ reviewId, projectId }: Props) {
                     ]}
                 />
             )}
+
+            <TabularReviewDetailsModal
+                open={detailsOpen}
+                review={review}
+                projects={project ? [project] : availableProjects}
+                canEdit={review?.is_owner !== false}
+                lockProject={Boolean(projectId)}
+                onClose={() => setDetailsOpen(false)}
+                onSave={handleDetailsSave}
+            />
 
             <PeopleModal
                 open={peopleModalOpen}
@@ -846,7 +1208,9 @@ export function TRView({ reviewId, projectId }: Props) {
                         : async (next) => {
                               const updated = await updateTabularReview(
                                   reviewId,
-                                  { shared_with: next },
+                                  {
+                                      shared_with: next,
+                                  },
                               );
                               setReview((prev) =>
                                   prev
@@ -860,13 +1224,58 @@ export function TRView({ reviewId, projectId }: Props) {
                 }
             />
 
-            <OwnerOnlyModal
+            <TRWorkflowModal
+                open={workflowModalOpen}
+                onClose={() => {
+                    if (applyingWorkflow) return;
+                    setWorkflowModalOpen(false);
+                }}
+                onApply={handleApplyWorkflow}
+                breadcrumbs={[
+                    ...(project
+                        ? [
+                              "Projects",
+                              project.name +
+                                  (project.cm_number
+                                      ? ` (#${project.cm_number})`
+                                      : ""),
+                          ]
+                        : []),
+                    "Tabular Reviews",
+                    review?.title || "Untitled Review",
+                    "Add workflow",
+                ]}
+                applying={applyingWorkflow}
+            />
+
+            <ConfirmPopup
+                open={deleteReviewConfirmOpen}
+                title="Delete tabular review?"
+                message="This will permanently delete the tabular review and its generated cells."
+                confirmLabel="Delete"
+                confirmStatus={
+                    deleteReviewStatus === "deleting"
+                        ? "loading"
+                        : deleteReviewStatus === "deleted"
+                          ? "complete"
+                          : "idle"
+                }
+                cancelLabel="Cancel"
+                onCancel={() => {
+                    if (deleteReviewStatus === "deleting") return;
+                    setDeleteReviewConfirmOpen(false);
+                    setDeleteReviewStatus("idle");
+                }}
+                onConfirm={() => void confirmReviewDelete()}
+            />
+
+            <OwnerOnlyPopup
                 open={!!ownerOnlyAction}
                 action={ownerOnlyAction ?? undefined}
                 onClose={() => setOwnerOnlyAction(null)}
             />
 
-            <ApiKeyMissingModal
+            <ApiKeyMissingPopup
                 open={apiKeyModalProvider !== null}
                 provider={apiKeyModalProvider}
                 onClose={() => setApiKeyModalProvider(null)}

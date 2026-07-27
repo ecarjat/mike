@@ -1,7 +1,7 @@
 -- Mike Supabase schema
--- Based on supabase-migration.sql plus the later backend/migrations/*.sql files.
--- Use this for a fresh Supabase database. Existing deployments should continue
--- to apply the incremental migration files instead.
+-- Use this for a fresh Supabase database. Existing deployments should instead
+-- apply the dated incremental migration files in backend/migrations that are
+-- newer than the version of Mike they currently have deployed.
 
 create extension if not exists "pgcrypto";
 
@@ -12,12 +12,18 @@ create extension if not exists "pgcrypto";
 create table if not exists public.user_profiles (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null unique references auth.users(id) on delete cascade,
+  email text,
   display_name text,
   organisation text,
   tier text not null default 'Free',
   message_credits_used integer not null default 0,
   credits_reset_date timestamptz not null default (now() + interval '30 days'),
+  title_model text,
   tabular_model text not null default 'gemini-3-flash-preview',
+  tabular_max_pages integer not null default 250 check (tabular_max_pages >= 10 and tabular_max_pages <= 2000),
+  quote_model text,
+  mfa_on_login boolean not null default false,
+  legal_research_us boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -25,17 +31,12 @@ create table if not exists public.user_profiles (
 create index if not exists idx_user_profiles_user
   on public.user_profiles(user_id);
 
-alter table public.user_profiles enable row level security;
+create unique index if not exists user_profiles_email_lower_unique
+  on public.user_profiles (lower(email))
+  where email is not null and btrim(email) <> '';
 
-drop policy if exists "Users can view their own profile" on public.user_profiles;
-create policy "Users can view their own profile"
-  on public.user_profiles for select
-  using (auth.uid() = user_id);
-
-drop policy if exists "Users can update their own profile" on public.user_profiles;
-create policy "Users can update their own profile"
-  on public.user_profiles for update
-  using (auth.uid() = user_id);
+create index if not exists idx_user_profiles_email
+  on public.user_profiles(email);
 
 create or replace function public.handle_new_user()
 returns trigger
@@ -44,9 +45,11 @@ security definer
 set search_path = public
 as $$
 begin
-  insert into public.user_profiles (user_id)
-  values (new.id)
-  on conflict (user_id) do nothing;
+  insert into public.user_profiles (user_id, email)
+  values (new.id, lower(new.email))
+  on conflict (user_id) do update
+    set email = excluded.email,
+        updated_at = now();
   return new;
 exception when others then
   -- Never block signup if the profile insert fails.
@@ -62,7 +65,7 @@ create trigger on_auth_user_created
 create table if not exists public.user_api_keys (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
-  provider text not null check (provider in ('claude', 'gemini', 'openai')),
+  provider text not null check (provider in ('claude', 'gemini', 'openai', 'openrouter', 'courtlistener')),
   encrypted_key text not null,
   iv text not null,
   auth_tag text not null,
@@ -76,6 +79,115 @@ create index if not exists idx_user_api_keys_user
 
 alter table public.user_api_keys enable row level security;
 
+create table if not exists public.user_mcp_connectors (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  name text not null,
+  transport text not null default 'streamable_http'
+    check (transport in ('streamable_http')),
+  server_url text not null,
+  auth_type text not null default 'none'
+    check (auth_type in ('none', 'bearer', 'oauth')),
+  enabled boolean not null default true,
+  tool_policy jsonb not null default '{}'::jsonb,
+  encrypted_auth_config text,
+  auth_config_iv text,
+  auth_config_tag text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_user_mcp_connectors_user
+  on public.user_mcp_connectors(user_id);
+
+alter table public.user_mcp_connectors enable row level security;
+
+create table if not exists public.user_mcp_oauth_tokens (
+  id uuid primary key default gen_random_uuid(),
+  connector_id uuid not null references public.user_mcp_connectors(id) on delete cascade,
+  encrypted_access_token text,
+  access_token_iv text,
+  access_token_tag text,
+  encrypted_refresh_token text,
+  refresh_token_iv text,
+  refresh_token_tag text,
+  token_type text,
+  scope text,
+  expires_at timestamptz,
+  authorization_server text,
+  token_endpoint text,
+  client_id text,
+  encrypted_client_secret text,
+  client_secret_iv text,
+  client_secret_tag text,
+  resource text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique(connector_id)
+);
+
+alter table public.user_mcp_oauth_tokens enable row level security;
+
+create table if not exists public.user_mcp_oauth_states (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  connector_id uuid not null references public.user_mcp_connectors(id) on delete cascade,
+  state_hash text not null unique,
+  encrypted_state_config text not null,
+  state_config_iv text not null,
+  state_config_tag text not null,
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_user_mcp_oauth_states_expires
+  on public.user_mcp_oauth_states(expires_at);
+
+alter table public.user_mcp_oauth_states enable row level security;
+
+create table if not exists public.user_mcp_connector_tools (
+  id uuid primary key default gen_random_uuid(),
+  connector_id uuid not null references public.user_mcp_connectors(id) on delete cascade,
+  tool_name text not null,
+  openai_tool_name text not null,
+  title text,
+  description text,
+  input_schema jsonb not null default '{"type":"object","properties":{}}'::jsonb,
+  output_schema jsonb,
+  annotations jsonb not null default '{}'::jsonb,
+  enabled boolean not null default true,
+  requires_confirmation boolean not null default false,
+  last_seen_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique(connector_id, tool_name),
+  unique(openai_tool_name)
+);
+
+create index if not exists idx_user_mcp_connector_tools_connector
+  on public.user_mcp_connector_tools(connector_id);
+
+alter table public.user_mcp_connector_tools enable row level security;
+
+create table if not exists public.user_mcp_tool_audit_logs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  connector_id uuid not null references public.user_mcp_connectors(id) on delete cascade,
+  tool_id uuid references public.user_mcp_connector_tools(id) on delete set null,
+  tool_name text not null,
+  openai_tool_name text not null,
+  status text not null check (status in ('ok', 'error')),
+  error_message text,
+  duration_ms integer not null default 0,
+  result_size_chars integer not null default 0,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_user_mcp_tool_audit_logs_user_created
+  on public.user_mcp_tool_audit_logs(user_id, created_at desc);
+
+alter table public.user_mcp_tool_audit_logs enable row level security;
+
 -- ---------------------------------------------------------------------------
 -- Projects and documents
 -- ---------------------------------------------------------------------------
@@ -85,6 +197,7 @@ create table if not exists public.projects (
   user_id text not null,
   name text not null,
   cm_number text,
+  practice text,
   visibility text not null default 'private',
   shared_with jsonb not null default '[]'::jsonb,
   created_at timestamptz not null default now(),
@@ -110,19 +223,36 @@ create table if not exists public.project_subfolders (
 create index if not exists idx_project_subfolders_project
   on public.project_subfolders(project_id);
 
+create table if not exists public.library_folders (
+  id uuid primary key default gen_random_uuid(),
+  user_id text not null,
+  library_kind text not null default 'file',
+  name text not null,
+  parent_folder_id uuid references public.library_folders(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint library_folders_kind_check
+    check (library_kind in ('file', 'template'))
+);
+
+create index if not exists idx_library_folders_user_kind
+  on public.library_folders(user_id, library_kind);
+
+create index if not exists idx_library_folders_parent
+  on public.library_folders(parent_folder_id);
+
 create table if not exists public.documents (
   id uuid primary key default gen_random_uuid(),
   project_id uuid references public.projects(id) on delete cascade,
   user_id text not null,
-  filename text not null,
-  file_type text,
-  size_bytes integer not null default 0,
-  page_count integer,
-  structure_tree jsonb,
   status text not null default 'pending',
   folder_id uuid references public.project_subfolders(id) on delete set null,
+  library_kind text not null default 'file',
+  library_folder_id uuid references public.library_folders(id) on delete set null,
   created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+  updated_at timestamptz not null default now(),
+  constraint documents_library_kind_check
+    check (library_kind in ('file', 'template'))
 );
 
 create index if not exists idx_documents_user_project
@@ -131,14 +261,23 @@ create index if not exists idx_documents_user_project
 create index if not exists idx_documents_project_folder
   on public.documents(project_id, folder_id);
 
+create index if not exists idx_documents_library_kind_folder
+  on public.documents(user_id, library_kind, library_folder_id)
+  where project_id is null;
+
 create table if not exists public.document_versions (
   id uuid primary key default gen_random_uuid(),
   document_id uuid not null references public.documents(id) on delete cascade,
-  storage_path text not null,
+  storage_path text,
   pdf_storage_path text,
   source text not null default 'upload',
   version_number integer,
-  display_name text,
+  filename text,
+  file_type text,
+  size_bytes integer,
+  page_count integer,
+  deleted_at timestamptz,
+  deleted_by uuid,
   created_at timestamptz not null default now(),
   constraint document_versions_source_check
     check (source = any (array[
@@ -154,8 +293,27 @@ create table if not exists public.document_versions (
 create index if not exists document_versions_document_id_idx
   on public.document_versions(document_id, created_at desc);
 
+create index if not exists document_versions_active_document_id_idx
+  on public.document_versions(document_id, created_at desc)
+  where deleted_at is null;
+
 create index if not exists document_versions_doc_vnum_idx
   on public.document_versions(document_id, version_number);
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'document_versions_doc_version_unique'
+      and conrelid = 'public.document_versions'::regclass
+  ) then
+    alter table public.document_versions
+      add constraint document_versions_doc_version_unique
+      unique (document_id, version_number);
+  end if;
+end;
+$$;
 
 alter table public.documents
   add column if not exists current_version_id uuid
@@ -203,8 +361,9 @@ create table if not exists public.workflows (
   type text not null,
   prompt_md text,
   columns_config jsonb,
-  practice text,
-  is_system boolean not null default false,
+  language text default 'English',
+  practice text default 'General Transactions',
+  jurisdictions text[] default array['General']::text[],
   created_at timestamptz not null default now()
 );
 
@@ -239,6 +398,100 @@ create index if not exists workflow_shares_workflow_id_idx
 create index if not exists workflow_shares_email_idx
   on public.workflow_shares(shared_with_email);
 
+create or replace function public.get_workflows_overview(
+  p_user_id text,
+  p_user_email text default null,
+  p_type text default null
+)
+returns table (
+  id uuid,
+  user_id text,
+  title text,
+  type text,
+  prompt_md text,
+  columns_config jsonb,
+  language text,
+  practice text,
+  jurisdictions text[],
+  is_system boolean,
+  created_at timestamptz,
+  allow_edit boolean,
+  is_owner boolean,
+  shared_by_name text
+)
+language sql
+stable
+as $$
+  with owned as (
+    select
+      w.id,
+      w.user_id::text as user_id,
+      w.title,
+      w.type,
+      w.prompt_md,
+      w.columns_config,
+      w.language,
+      w.practice,
+      w.jurisdictions,
+      false as is_system,
+      w.created_at,
+      true as allow_edit,
+      true as is_owner,
+      null::text as shared_by_name,
+      0 as sort_bucket
+    from public.workflows w
+    where w.user_id::text = p_user_id
+      and (p_type is null or w.type = p_type)
+  ),
+  shared as (
+    select
+      w.id,
+      w.user_id::text as user_id,
+      w.title,
+      w.type,
+      w.prompt_md,
+      w.columns_config,
+      w.language,
+      w.practice,
+      w.jurisdictions,
+      false as is_system,
+      w.created_at,
+      ws.allow_edit,
+      false as is_owner,
+      nullif(trim(up.display_name), '') as shared_by_name,
+      1 as sort_bucket
+    from public.workflow_shares ws
+    join public.workflows w
+      on w.id = ws.workflow_id
+    left join public.user_profiles up
+      on up.user_id::text = ws.shared_by_user_id::text
+    where lower(ws.shared_with_email) = lower(coalesce(p_user_email, ''))
+      and (p_type is null or w.type = p_type)
+  ),
+  visible_workflows as (
+    select * from owned
+    union all
+    select * from shared
+  )
+  select
+    vw.id,
+    vw.user_id,
+    vw.title,
+    vw.type,
+    vw.prompt_md,
+    vw.columns_config,
+    vw.language,
+    vw.practice,
+    vw.jurisdictions,
+    vw.is_system,
+    vw.created_at,
+    vw.allow_edit,
+    vw.is_owner,
+    vw.shared_by_name
+  from visible_workflows vw
+  order by vw.sort_bucket asc, vw.created_at desc;
+$$;
+
 -- ---------------------------------------------------------------------------
 -- Assistant chats
 -- ---------------------------------------------------------------------------
@@ -257,13 +510,49 @@ create index if not exists idx_chats_user
 create index if not exists idx_chats_project
   on public.chats(project_id);
 
+create or replace function public.get_chats_overview(
+  p_user_id text,
+  p_limit integer default null
+)
+returns table (
+  id uuid,
+  project_id uuid,
+  user_id text,
+  title text,
+  created_at timestamptz
+)
+language sql
+stable
+as $$
+  select
+    c.id,
+    c.project_id,
+    c.user_id,
+    c.title,
+    c.created_at
+  from public.chats c
+  where c.user_id = p_user_id
+     or exists (
+      select 1
+      from public.projects p
+      where p.id = c.project_id
+        and p.user_id = p_user_id
+    )
+  order by c.created_at desc
+  limit case
+    when p_limit is null then null
+    else greatest(1, least(p_limit, 100))
+  end;
+$$;
+
 create table if not exists public.chat_messages (
   id uuid primary key default gen_random_uuid(),
   chat_id uuid not null references public.chats(id) on delete cascade,
   role text not null,
   content jsonb,
   files jsonb,
-  annotations jsonb,
+  workflow jsonb,
+  citations jsonb,
   created_at timestamptz not null default now()
 );
 
@@ -297,6 +586,7 @@ create table if not exists public.tabular_reviews (
   user_id text not null,
   title text,
   columns_config jsonb,
+  document_ids jsonb,
   workflow_id uuid references public.workflows(id) on delete set null,
   practice text,
   document_grouping text not null default 'document' check (document_grouping in ('document', 'folder')),
@@ -314,6 +604,84 @@ create index if not exists idx_tabular_reviews_project
 create index if not exists tabular_reviews_shared_with_idx
   on public.tabular_reviews using gin (shared_with);
 
+create or replace function public.get_projects_overview(
+  p_user_id text,
+  p_user_email text default null
+)
+returns table (
+  id uuid,
+  user_id text,
+  name text,
+  cm_number text,
+  practice text,
+  shared_with jsonb,
+  created_at timestamptz,
+  updated_at timestamptz,
+  is_owner boolean,
+  owner_display_name text,
+  owner_email text,
+  document_count integer,
+  chat_count integer,
+  review_count integer
+)
+language sql
+stable
+as $$
+  with visible_projects as (
+    select p.*
+    from public.projects p
+    where p.user_id = p_user_id
+       or (
+        coalesce(p_user_email, '') <> ''
+        and p.user_id <> p_user_id
+        and p.shared_with @> jsonb_build_array(p_user_email)
+      )
+  ),
+  document_counts as (
+    select d.project_id, count(*)::integer as document_count
+    from public.documents d
+    where d.project_id in (select vp.id from visible_projects vp)
+    group by d.project_id
+  ),
+  chat_counts as (
+    select c.project_id, count(*)::integer as chat_count
+    from public.chats c
+    where c.project_id in (select vp.id from visible_projects vp)
+    group by c.project_id
+  ),
+  review_counts as (
+    select tr.project_id, count(*)::integer as review_count
+    from public.tabular_reviews tr
+    where tr.project_id in (select vp.id from visible_projects vp)
+    group by tr.project_id
+  )
+  select
+    vp.id,
+    vp.user_id,
+    vp.name,
+    vp.cm_number,
+    vp.practice,
+    vp.shared_with,
+    vp.created_at,
+    vp.updated_at,
+    vp.user_id = p_user_id as is_owner,
+    nullif(trim(up.display_name), '') as owner_display_name,
+    null::text as owner_email,
+    coalesce(dc.document_count, 0) as document_count,
+    coalesce(cc.chat_count, 0) as chat_count,
+    coalesce(rc.review_count, 0) as review_count
+  from visible_projects vp
+  left join public.user_profiles up
+    on up.user_id::text = vp.user_id
+  left join document_counts dc
+    on dc.project_id = vp.id
+  left join chat_counts cc
+    on cc.project_id = vp.id
+  left join review_counts rc
+    on rc.project_id = vp.id
+  order by vp.created_at desc;
+$$;
+
 create table if not exists public.tabular_review_rows (
   id uuid primary key default gen_random_uuid(),
   review_id uuid not null references public.tabular_reviews(id) on delete cascade,
@@ -328,6 +696,8 @@ create table if not exists public.tabular_review_rows (
 create index if not exists idx_tabular_review_rows_review
   on public.tabular_review_rows(review_id, sort_index);
 
+alter table public.tabular_review_rows enable row level security;
+
 create table if not exists public.tabular_review_row_sources (
   row_id uuid not null references public.tabular_review_rows(id) on delete cascade,
   document_id uuid not null references public.documents(id) on delete cascade,
@@ -338,6 +708,8 @@ create table if not exists public.tabular_review_row_sources (
 
 create index if not exists idx_tabular_review_row_sources_document
   on public.tabular_review_row_sources(document_id);
+
+alter table public.tabular_review_row_sources enable row level security;
 
 create table if not exists public.tabular_cells (
   id uuid primary key default gen_random_uuid(),
@@ -356,6 +728,98 @@ create index if not exists idx_tabular_cells_review
 
 create index if not exists idx_tabular_cells_review_row
   on public.tabular_cells(review_id, row_id, column_index);
+
+create or replace function public.get_tabular_reviews_overview(
+  p_user_id text,
+  p_user_email text default null,
+  p_project_id text default null
+)
+returns table (
+  id uuid,
+  project_id uuid,
+  user_id text,
+  title text,
+  columns_config jsonb,
+  document_ids jsonb,
+  workflow_id uuid,
+  shared_with jsonb,
+  created_at timestamptz,
+  updated_at timestamptz,
+  is_owner boolean,
+  document_count integer
+)
+language sql
+stable
+as $$
+  with accessible_projects as (
+    select p.id
+    from public.projects p
+    where p.user_id = p_user_id
+       or (
+        coalesce(p_user_email, '') <> ''
+        and p.user_id <> p_user_id
+        and p.shared_with @> jsonb_build_array(p_user_email)
+      )
+  ),
+  visible_reviews as (
+    select tr.*
+    from public.tabular_reviews tr
+    where (p_project_id is null or tr.project_id::text = p_project_id)
+      and (
+        p_project_id is null
+        or exists (
+          select 1
+          from accessible_projects ap
+          where ap.id::text = p_project_id
+        )
+      )
+      and (
+        tr.user_id = p_user_id
+        or (
+          tr.project_id in (select ap.id from accessible_projects ap)
+          and tr.user_id <> p_user_id
+        )
+        or (
+          p_project_id is null
+          and coalesce(p_user_email, '') <> ''
+          and tr.user_id <> p_user_id
+          and tr.shared_with @> jsonb_build_array(p_user_email)
+        )
+      )
+  ),
+  cell_document_counts as (
+    select
+      tc.review_id,
+      count(distinct tc.document_id)::integer as document_count
+    from public.tabular_cells tc
+    where tc.review_id in (select vr.id from visible_reviews vr)
+    group by tc.review_id
+  )
+  select
+    vr.id,
+    vr.project_id,
+    vr.user_id,
+    vr.title,
+    vr.columns_config,
+    vr.document_ids,
+    vr.workflow_id,
+    vr.shared_with,
+    vr.created_at,
+    vr.updated_at,
+    vr.user_id = p_user_id as is_owner,
+    case
+      when jsonb_typeof(vr.document_ids) = 'array'
+        then (
+          select count(distinct doc_id.value)::integer
+          from jsonb_array_elements_text(vr.document_ids) as doc_id(value)
+        )
+      else coalesce(cdc.document_count, 0)
+    end as document_count
+  from visible_reviews vr
+  left join cell_document_counts cdc
+    on cdc.review_id = vr.id
+  order by vr.created_at desc;
+$$;
 
 create table if not exists public.tabular_review_chats (
   id uuid primary key default gen_random_uuid(),
@@ -385,806 +849,43 @@ create index if not exists tabular_review_chat_messages_chat_idx
   on public.tabular_review_chat_messages(chat_id, created_at);
 
 -- ---------------------------------------------------------------------------
--- Row-level security
+-- CourtListener bulk-data indexes
 -- ---------------------------------------------------------------------------
 
-create or replace function public.current_user_id_text()
-returns text
-language sql
-stable
-set search_path = public, auth
-as $$
-  select auth.uid()::text;
-$$;
-
-create or replace function public.current_user_email()
-returns text
-language sql
-stable
-set search_path = public, auth
-as $$
-  select lower(coalesce(auth.jwt() ->> 'email', ''));
-$$;
-
-create or replace function public.email_is_shared(shared_with jsonb)
-returns boolean
-language sql
-stable
-set search_path = public
-as $$
-  select public.current_user_email() <> ''
-    and exists (
-      select 1
-      from jsonb_array_elements_text(coalesce(shared_with, '[]'::jsonb)) as emails(email)
-      where lower(emails.email) = public.current_user_email()
-    );
-$$;
-
-create or replace function public.project_is_accessible(target_project_id uuid)
-returns boolean
-language sql
-stable
-security definer
-set search_path = public, auth
-as $$
-  select exists (
-    select 1
-    from public.projects p
-    where p.id = target_project_id
-      and (
-        p.user_id = public.current_user_id_text()
-        or public.email_is_shared(p.shared_with)
-      )
-  );
-$$;
-
-create or replace function public.review_is_accessible(target_review_id uuid)
-returns boolean
-language sql
-stable
-security definer
-set search_path = public, auth
-as $$
-  select exists (
-    select 1
-    from public.tabular_reviews r
-    where r.id = target_review_id
-      and (
-        r.user_id = public.current_user_id_text()
-        or public.email_is_shared(r.shared_with)
-        or (
-          r.project_id is not null
-          and public.project_is_accessible(r.project_id)
-        )
-      )
-  );
-$$;
-
-create or replace function public.workflow_can_view(target_workflow_id uuid)
-returns boolean
-language sql
-stable
-security definer
-set search_path = public, auth
-as $$
-  select exists (
-    select 1
-    from public.workflows w
-    where w.id = target_workflow_id
-      and (
-        w.is_system
-        or w.user_id = public.current_user_id_text()
-        or exists (
-          select 1
-          from public.workflow_shares s
-          where s.workflow_id = w.id
-            and s.shared_with_email = public.current_user_email()
-        )
-      )
-  );
-$$;
-
-create or replace function public.workflow_can_edit(target_workflow_id uuid)
-returns boolean
-language sql
-stable
-security definer
-set search_path = public, auth
-as $$
-  select exists (
-    select 1
-    from public.workflows w
-    where w.id = target_workflow_id
-      and (
-        w.user_id = public.current_user_id_text()
-        or exists (
-          select 1
-          from public.workflow_shares s
-          where s.workflow_id = w.id
-            and s.shared_with_email = public.current_user_email()
-            and s.allow_edit
-        )
-      )
-  );
-$$;
-
-alter table public.user_profiles enable row level security;
-alter table public.user_api_keys enable row level security;
-alter table public.projects enable row level security;
-alter table public.project_subfolders enable row level security;
-alter table public.documents enable row level security;
-alter table public.document_versions enable row level security;
-alter table public.document_edits enable row level security;
-alter table public.workflows enable row level security;
-alter table public.hidden_workflows enable row level security;
-alter table public.workflow_shares enable row level security;
-alter table public.chats enable row level security;
-alter table public.chat_messages enable row level security;
-alter table public.tabular_reviews enable row level security;
-alter table public.tabular_review_rows enable row level security;
-alter table public.tabular_review_row_sources enable row level security;
-alter table public.tabular_cells enable row level security;
-alter table public.tabular_review_chats enable row level security;
-alter table public.tabular_review_chat_messages enable row level security;
-
-drop policy if exists "Users can insert their own profile" on public.user_profiles;
-create policy "Users can insert their own profile"
-  on public.user_profiles for insert
-  with check (auth.uid() = user_id);
-
-drop policy if exists "Users can view their own profile" on public.user_profiles;
-create policy "Users can view their own profile"
-  on public.user_profiles for select
-  using (auth.uid() = user_id);
-
-drop policy if exists "Users can update their own profile" on public.user_profiles;
-create policy "Users can update their own profile"
-  on public.user_profiles for update
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
-
--- user_api_keys is intentionally service-role only. The browser can only see
--- key status through backend routes, never encrypted key material.
-
-drop policy if exists "Users can view accessible projects" on public.projects;
-create policy "Users can view accessible projects"
-  on public.projects for select
-  using (
-    user_id = public.current_user_id_text()
-    or public.email_is_shared(shared_with)
-  );
-
-drop policy if exists "Users can insert their own projects" on public.projects;
-create policy "Users can insert their own projects"
-  on public.projects for insert
-  with check (user_id = public.current_user_id_text());
-
-drop policy if exists "Owners can update projects" on public.projects;
-create policy "Owners can update projects"
-  on public.projects for update
-  using (user_id = public.current_user_id_text())
-  with check (user_id = public.current_user_id_text());
-
-drop policy if exists "Owners can delete projects" on public.projects;
-create policy "Owners can delete projects"
-  on public.projects for delete
-  using (user_id = public.current_user_id_text());
-
-drop policy if exists "Users can view accessible project folders" on public.project_subfolders;
-create policy "Users can view accessible project folders"
-  on public.project_subfolders for select
-  using (
-    user_id = public.current_user_id_text()
-    or public.project_is_accessible(project_id)
-  );
-
-drop policy if exists "Users can insert their own project folders" on public.project_subfolders;
-create policy "Users can insert their own project folders"
-  on public.project_subfolders for insert
-  with check (
-    user_id = public.current_user_id_text()
-    and public.project_is_accessible(project_id)
-  );
-
-drop policy if exists "Owners can update project folders" on public.project_subfolders;
-create policy "Owners can update project folders"
-  on public.project_subfolders for update
-  using (user_id = public.current_user_id_text())
-  with check (user_id = public.current_user_id_text());
-
-drop policy if exists "Owners can delete project folders" on public.project_subfolders;
-create policy "Owners can delete project folders"
-  on public.project_subfolders for delete
-  using (user_id = public.current_user_id_text());
-
-drop policy if exists "Users can view accessible documents" on public.documents;
-create policy "Users can view accessible documents"
-  on public.documents for select
-  using (
-    user_id = public.current_user_id_text()
-    or (
-      project_id is not null
-      and public.project_is_accessible(project_id)
-    )
-  );
-
-drop policy if exists "Users can insert their own documents" on public.documents;
-create policy "Users can insert their own documents"
-  on public.documents for insert
-  with check (
-    user_id = public.current_user_id_text()
-    and (
-      project_id is null
-      or public.project_is_accessible(project_id)
-    )
-  );
-
-drop policy if exists "Owners can update documents" on public.documents;
-create policy "Owners can update documents"
-  on public.documents for update
-  using (user_id = public.current_user_id_text())
-  with check (user_id = public.current_user_id_text());
-
-drop policy if exists "Owners can delete documents" on public.documents;
-create policy "Owners can delete documents"
-  on public.documents for delete
-  using (user_id = public.current_user_id_text());
-
-drop policy if exists "Users can view accessible document versions" on public.document_versions;
-create policy "Users can view accessible document versions"
-  on public.document_versions for select
-  using (
-    exists (
-      select 1
-      from public.documents d
-      where d.id = document_id
-        and (
-          d.user_id = public.current_user_id_text()
-          or (
-            d.project_id is not null
-            and public.project_is_accessible(d.project_id)
-          )
-        )
-    )
-  );
-
-drop policy if exists "Document owners can insert versions" on public.document_versions;
-create policy "Document owners can insert versions"
-  on public.document_versions for insert
-  with check (
-    exists (
-      select 1
-      from public.documents d
-      where d.id = document_id
-        and d.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Document owners can update versions" on public.document_versions;
-create policy "Document owners can update versions"
-  on public.document_versions for update
-  using (
-    exists (
-      select 1
-      from public.documents d
-      where d.id = document_id
-        and d.user_id = public.current_user_id_text()
-    )
-  )
-  with check (
-    exists (
-      select 1
-      from public.documents d
-      where d.id = document_id
-        and d.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Document owners can delete versions" on public.document_versions;
-create policy "Document owners can delete versions"
-  on public.document_versions for delete
-  using (
-    exists (
-      select 1
-      from public.documents d
-      where d.id = document_id
-        and d.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Users can view accessible document edits" on public.document_edits;
-create policy "Users can view accessible document edits"
-  on public.document_edits for select
-  using (
-    exists (
-      select 1
-      from public.documents d
-      where d.id = document_id
-        and (
-          d.user_id = public.current_user_id_text()
-          or (
-            d.project_id is not null
-            and public.project_is_accessible(d.project_id)
-          )
-        )
-    )
-  );
-
-drop policy if exists "Document owners can insert edits" on public.document_edits;
-create policy "Document owners can insert edits"
-  on public.document_edits for insert
-  with check (
-    exists (
-      select 1
-      from public.documents d
-      where d.id = document_id
-        and d.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Document owners can update edits" on public.document_edits;
-create policy "Document owners can update edits"
-  on public.document_edits for update
-  using (
-    exists (
-      select 1
-      from public.documents d
-      where d.id = document_id
-        and d.user_id = public.current_user_id_text()
-    )
-  )
-  with check (
-    exists (
-      select 1
-      from public.documents d
-      where d.id = document_id
-        and d.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Document owners can delete edits" on public.document_edits;
-create policy "Document owners can delete edits"
-  on public.document_edits for delete
-  using (
-    exists (
-      select 1
-      from public.documents d
-      where d.id = document_id
-        and d.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Users can view accessible workflows" on public.workflows;
-create policy "Users can view accessible workflows"
-  on public.workflows for select
-  using (public.workflow_can_view(id));
-
-drop policy if exists "Users can insert their own workflows" on public.workflows;
-create policy "Users can insert their own workflows"
-  on public.workflows for insert
-  with check (user_id = public.current_user_id_text());
-
-drop policy if exists "Workflow owners can update workflows" on public.workflows;
-create policy "Workflow owners can update workflows"
-  on public.workflows for update
-  using (user_id = public.current_user_id_text())
-  with check (user_id = public.current_user_id_text());
-
-drop policy if exists "Workflow owners can delete workflows" on public.workflows;
-create policy "Workflow owners can delete workflows"
-  on public.workflows for delete
-  using (user_id = public.current_user_id_text());
-
-drop policy if exists "Users can manage their hidden workflows" on public.hidden_workflows;
-create policy "Users can manage their hidden workflows"
-  on public.hidden_workflows for all
-  using (user_id = public.current_user_id_text())
-  with check (user_id = public.current_user_id_text());
-
-drop policy if exists "Users can view relevant workflow shares" on public.workflow_shares;
-create policy "Users can view relevant workflow shares"
-  on public.workflow_shares for select
-  using (
-    shared_by_user_id = public.current_user_id_text()
-    or shared_with_email = public.current_user_email()
-  );
-
-drop policy if exists "Workflow owners can insert shares" on public.workflow_shares;
-create policy "Workflow owners can insert shares"
-  on public.workflow_shares for insert
-  with check (
-    shared_by_user_id = public.current_user_id_text()
-    and exists (
-      select 1
-      from public.workflows w
-      where w.id = workflow_id
-        and w.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Workflow owners can update shares" on public.workflow_shares;
-create policy "Workflow owners can update shares"
-  on public.workflow_shares for update
-  using (shared_by_user_id = public.current_user_id_text())
-  with check (shared_by_user_id = public.current_user_id_text());
-
-drop policy if exists "Workflow owners can delete shares" on public.workflow_shares;
-create policy "Workflow owners can delete shares"
-  on public.workflow_shares for delete
-  using (shared_by_user_id = public.current_user_id_text());
-
-drop policy if exists "Users can view accessible chats" on public.chats;
-create policy "Users can view accessible chats"
-  on public.chats for select
-  using (
-    user_id = public.current_user_id_text()
-    or (
-      project_id is not null
-      and public.project_is_accessible(project_id)
-    )
-  );
-
-drop policy if exists "Users can insert their own chats" on public.chats;
-create policy "Users can insert their own chats"
-  on public.chats for insert
-  with check (
-    user_id = public.current_user_id_text()
-    and (
-      project_id is null
-      or public.project_is_accessible(project_id)
-    )
-  );
-
-drop policy if exists "Chat owners can update chats" on public.chats;
-create policy "Chat owners can update chats"
-  on public.chats for update
-  using (user_id = public.current_user_id_text())
-  with check (user_id = public.current_user_id_text());
-
-drop policy if exists "Chat owners can delete chats" on public.chats;
-create policy "Chat owners can delete chats"
-  on public.chats for delete
-  using (user_id = public.current_user_id_text());
-
-drop policy if exists "Users can view accessible chat messages" on public.chat_messages;
-create policy "Users can view accessible chat messages"
-  on public.chat_messages for select
-  using (
-    exists (
-      select 1
-      from public.chats c
-      where c.id = chat_id
-        and (
-          c.user_id = public.current_user_id_text()
-          or (
-            c.project_id is not null
-            and public.project_is_accessible(c.project_id)
-          )
-        )
-    )
-  );
-
-drop policy if exists "Chat owners can insert messages" on public.chat_messages;
-create policy "Chat owners can insert messages"
-  on public.chat_messages for insert
-  with check (
-    exists (
-      select 1
-      from public.chats c
-      where c.id = chat_id
-        and c.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Chat owners can update messages" on public.chat_messages;
-create policy "Chat owners can update messages"
-  on public.chat_messages for update
-  using (
-    exists (
-      select 1
-      from public.chats c
-      where c.id = chat_id
-        and c.user_id = public.current_user_id_text()
-    )
-  )
-  with check (
-    exists (
-      select 1
-      from public.chats c
-      where c.id = chat_id
-        and c.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Chat owners can delete messages" on public.chat_messages;
-create policy "Chat owners can delete messages"
-  on public.chat_messages for delete
-  using (
-    exists (
-      select 1
-      from public.chats c
-      where c.id = chat_id
-        and c.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Users can view accessible tabular reviews" on public.tabular_reviews;
-create policy "Users can view accessible tabular reviews"
-  on public.tabular_reviews for select
-  using (
-    user_id = public.current_user_id_text()
-    or public.email_is_shared(shared_with)
-    or (
-      project_id is not null
-      and public.project_is_accessible(project_id)
-    )
-  );
-
-drop policy if exists "Users can insert their own tabular reviews" on public.tabular_reviews;
-create policy "Users can insert their own tabular reviews"
-  on public.tabular_reviews for insert
-  with check (
-    user_id = public.current_user_id_text()
-    and (
-      project_id is null
-      or public.project_is_accessible(project_id)
-    )
-  );
-
-drop policy if exists "Review owners can update tabular reviews" on public.tabular_reviews;
-create policy "Review owners can update tabular reviews"
-  on public.tabular_reviews for update
-  using (user_id = public.current_user_id_text())
-  with check (user_id = public.current_user_id_text());
-
-drop policy if exists "Review owners can delete tabular reviews" on public.tabular_reviews;
-create policy "Review owners can delete tabular reviews"
-  on public.tabular_reviews for delete
-  using (user_id = public.current_user_id_text());
-
-drop policy if exists "Users can view accessible tabular review rows" on public.tabular_review_rows;
-create policy "Users can view accessible tabular review rows"
-  on public.tabular_review_rows for select
-  using (public.review_is_accessible(review_id));
-
-drop policy if exists "Review owners can insert tabular review rows" on public.tabular_review_rows;
-create policy "Review owners can insert tabular review rows"
-  on public.tabular_review_rows for insert
-  with check (
-    exists (
-      select 1
-      from public.tabular_reviews r
-      where r.id = review_id
-        and r.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Review owners can update tabular review rows" on public.tabular_review_rows;
-create policy "Review owners can update tabular review rows"
-  on public.tabular_review_rows for update
-  using (
-    exists (
-      select 1
-      from public.tabular_reviews r
-      where r.id = review_id
-        and r.user_id = public.current_user_id_text()
-    )
-  )
-  with check (
-    exists (
-      select 1
-      from public.tabular_reviews r
-      where r.id = review_id
-        and r.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Review owners can delete tabular review rows" on public.tabular_review_rows;
-create policy "Review owners can delete tabular review rows"
-  on public.tabular_review_rows for delete
-  using (
-    exists (
-      select 1
-      from public.tabular_reviews r
-      where r.id = review_id
-        and r.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Users can view accessible tabular row sources" on public.tabular_review_row_sources;
-create policy "Users can view accessible tabular row sources"
-  on public.tabular_review_row_sources for select
-  using (
-    exists (
-      select 1
-      from public.tabular_review_rows trr
-      where trr.id = row_id
-        and public.review_is_accessible(trr.review_id)
-    )
-  );
-
-drop policy if exists "Review owners can insert tabular row sources" on public.tabular_review_row_sources;
-create policy "Review owners can insert tabular row sources"
-  on public.tabular_review_row_sources for insert
-  with check (
-    exists (
-      select 1
-      from public.tabular_review_rows trr
-      join public.tabular_reviews review on review.id = trr.review_id
-      where trr.id = row_id
-        and review.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Review owners can update tabular row sources" on public.tabular_review_row_sources;
-create policy "Review owners can update tabular row sources"
-  on public.tabular_review_row_sources for update
-  using (
-    exists (
-      select 1
-      from public.tabular_review_rows trr
-      join public.tabular_reviews review on review.id = trr.review_id
-      where trr.id = row_id
-        and review.user_id = public.current_user_id_text()
-    )
-  )
-  with check (
-    exists (
-      select 1
-      from public.tabular_review_rows trr
-      join public.tabular_reviews review on review.id = trr.review_id
-      where trr.id = row_id
-        and review.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Review owners can delete tabular row sources" on public.tabular_review_row_sources;
-create policy "Review owners can delete tabular row sources"
-  on public.tabular_review_row_sources for delete
-  using (
-    exists (
-      select 1
-      from public.tabular_review_rows trr
-      join public.tabular_reviews review on review.id = trr.review_id
-      where trr.id = row_id
-        and review.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Users can view accessible tabular cells" on public.tabular_cells;
-create policy "Users can view accessible tabular cells"
-  on public.tabular_cells for select
-  using (public.review_is_accessible(review_id));
-
-drop policy if exists "Review owners can insert tabular cells" on public.tabular_cells;
-create policy "Review owners can insert tabular cells"
-  on public.tabular_cells for insert
-  with check (
-    exists (
-      select 1
-      from public.tabular_reviews r
-      where r.id = review_id
-        and r.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Review owners can update tabular cells" on public.tabular_cells;
-create policy "Review owners can update tabular cells"
-  on public.tabular_cells for update
-  using (
-    exists (
-      select 1
-      from public.tabular_reviews r
-      where r.id = review_id
-        and r.user_id = public.current_user_id_text()
-    )
-  )
-  with check (
-    exists (
-      select 1
-      from public.tabular_reviews r
-      where r.id = review_id
-        and r.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Review owners can delete tabular cells" on public.tabular_cells;
-create policy "Review owners can delete tabular cells"
-  on public.tabular_cells for delete
-  using (
-    exists (
-      select 1
-      from public.tabular_reviews r
-      where r.id = review_id
-        and r.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Users can view accessible tabular review chats" on public.tabular_review_chats;
-create policy "Users can view accessible tabular review chats"
-  on public.tabular_review_chats for select
-  using (
-    user_id = public.current_user_id_text()
-    or public.review_is_accessible(review_id)
-  );
-
-drop policy if exists "Users can insert their own tabular review chats" on public.tabular_review_chats;
-create policy "Users can insert their own tabular review chats"
-  on public.tabular_review_chats for insert
-  with check (
-    user_id = public.current_user_id_text()
-    and public.review_is_accessible(review_id)
-  );
-
-drop policy if exists "Tabular chat owners can update chats" on public.tabular_review_chats;
-create policy "Tabular chat owners can update chats"
-  on public.tabular_review_chats for update
-  using (user_id = public.current_user_id_text())
-  with check (user_id = public.current_user_id_text());
-
-drop policy if exists "Tabular chat owners can delete chats" on public.tabular_review_chats;
-create policy "Tabular chat owners can delete chats"
-  on public.tabular_review_chats for delete
-  using (user_id = public.current_user_id_text());
-
-drop policy if exists "Users can view accessible tabular chat messages" on public.tabular_review_chat_messages;
-create policy "Users can view accessible tabular chat messages"
-  on public.tabular_review_chat_messages for select
-  using (
-    exists (
-      select 1
-      from public.tabular_review_chats c
-      where c.id = chat_id
-        and (
-          c.user_id = public.current_user_id_text()
-          or public.review_is_accessible(c.review_id)
-        )
-    )
-  );
-
-drop policy if exists "Tabular chat owners can insert messages" on public.tabular_review_chat_messages;
-create policy "Tabular chat owners can insert messages"
-  on public.tabular_review_chat_messages for insert
-  with check (
-    exists (
-      select 1
-      from public.tabular_review_chats c
-      where c.id = chat_id
-        and c.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Tabular chat owners can update messages" on public.tabular_review_chat_messages;
-create policy "Tabular chat owners can update messages"
-  on public.tabular_review_chat_messages for update
-  using (
-    exists (
-      select 1
-      from public.tabular_review_chats c
-      where c.id = chat_id
-        and c.user_id = public.current_user_id_text()
-    )
-  )
-  with check (
-    exists (
-      select 1
-      from public.tabular_review_chats c
-      where c.id = chat_id
-        and c.user_id = public.current_user_id_text()
-    )
-  );
-
-drop policy if exists "Tabular chat owners can delete messages" on public.tabular_review_chat_messages;
-create policy "Tabular chat owners can delete messages"
-  on public.tabular_review_chat_messages for delete
-  using (
-    exists (
-      select 1
-      from public.tabular_review_chats c
-      where c.id = chat_id
-        and c.user_id = public.current_user_id_text()
-    )
-  );
+create table if not exists public.courtlistener_citation_index (
+  id bigint primary key,
+  volume text not null,
+  reporter text not null,
+  page text not null,
+  type integer,
+  cluster_id bigint not null,
+  date_created timestamptz,
+  date_modified timestamptz
+);
+
+create index if not exists courtlistener_citation_lookup_idx
+  on public.courtlistener_citation_index(volume, reporter, page);
+
+create index if not exists courtlistener_citation_cluster_idx
+  on public.courtlistener_citation_index(cluster_id);
+
+alter table public.courtlistener_citation_index enable row level security;
+
+create table if not exists public.courtlistener_opinion_cluster_index (
+  id bigint primary key,
+  case_name text,
+  case_name_short text,
+  case_name_full text,
+  slug text,
+  date_filed date,
+  citation_count integer,
+  precedential_status text,
+  filepath_pdf_harvard text,
+  filepath_json_harvard text,
+  docket_id bigint
+);
+
+alter table public.courtlistener_opinion_cluster_index enable row level security;
 
 -- ---------------------------------------------------------------------------
 -- Direct client grant hardening
@@ -1192,13 +893,13 @@ create policy "Tabular chat owners can delete messages"
 --
 -- The frontend uses Supabase directly only for authentication. Application
 -- data access goes through the backend API with the service role after the
--- backend verifies the user's JWT. Keep RLS enabled and policies defined
--- above as defense in depth, but do not grant the browser anon/authenticated
+-- backend verifies the user's JWT. Do not grant the browser anon/authenticated
 -- roles direct table privileges for backend-owned data.
 
 revoke all on public.user_profiles from anon, authenticated;
 revoke all on public.projects from anon, authenticated;
 revoke all on public.project_subfolders from anon, authenticated;
+revoke all on public.library_folders from anon, authenticated;
 revoke all on public.documents from anon, authenticated;
 revoke all on public.document_versions from anon, authenticated;
 revoke all on public.document_edits from anon, authenticated;
@@ -1211,6 +912,26 @@ revoke all on public.tabular_reviews from anon, authenticated;
 revoke all on public.tabular_review_rows from anon, authenticated;
 revoke all on public.tabular_review_row_sources from anon, authenticated;
 revoke all on public.tabular_cells from anon, authenticated;
+revoke all on public.tabular_review_rows from anon, authenticated;
+revoke all on public.tabular_review_row_sources from anon, authenticated;
 revoke all on public.tabular_review_chats from anon, authenticated;
 revoke all on public.tabular_review_chat_messages from anon, authenticated;
 revoke all on public.user_api_keys from anon, authenticated;
+revoke all on public.user_mcp_connectors from anon, authenticated;
+revoke all on public.user_mcp_oauth_tokens from anon, authenticated;
+revoke all on public.user_mcp_oauth_states from anon, authenticated;
+revoke all on public.user_mcp_connector_tools from anon, authenticated;
+revoke all on public.user_mcp_tool_audit_logs from anon, authenticated;
+revoke all on public.courtlistener_citation_index from anon, authenticated;
+revoke all on public.courtlistener_opinion_cluster_index from anon, authenticated;
+
+-- Tables created by this file are owned by the database bootstrap role. The
+-- backend connects as service_role, so grant it only the data privileges that
+-- the direct browser roles above intentionally do not have. RLS is still
+-- enabled as defense in depth; service_role bypasses it for the backend path.
+grant select, insert, update, delete
+  on all tables in schema public
+  to service_role;
+grant usage, select
+  on all sequences in schema public
+  to service_role;

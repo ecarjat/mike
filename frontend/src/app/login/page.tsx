@@ -2,10 +2,23 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { supabase } from "@/lib/supabase";
-import { Button } from "@/components/ui/button";
-import { KairosVistaLogo } from "@/components/kairosvista-logo";
-import { useAuth } from "@/contexts/AuthContext";
+import { supabase } from "@/app/lib/supabase";
+import { Button } from "@/app/components/ui/button";
+import { Input } from "@/app/components/ui/input";
+import Link from "next/link";
+import { SiteLogo } from "@/app/components/site-logo";
+import { useAuth } from "@/app/contexts/AuthContext";
+
+const authGlassCardClassName =
+    "rounded-2xl border border-white/70 bg-white/72 p-8 shadow-[0_4px_14px_rgba(15,23,42,0.045),inset_0_1px_0_rgba(255,255,255,0.86),inset_0_-8px_18px_rgba(255,255,255,0.12)] backdrop-blur-2xl";
+const authInputClassName =
+    "rounded-lg border border-transparent bg-gray-100 px-3 shadow-none focus-visible:border-gray-200 focus-visible:ring-2 focus-visible:ring-gray-300/45";
+const authToggleClassName =
+    "flex gap-1 rounded-full bg-gray-200 p-1 text-xs font-medium";
+const authToggleActiveClassName =
+    "inline-flex h-6 items-center rounded-full border border-white/80 bg-white/86 px-3 text-gray-900 shadow-[0_2px_7px_rgba(15,23,42,0.08),inset_0_1px_0_rgba(255,255,255,0.9),inset_0_-3px_7px_rgba(229,231,235,0.32)] backdrop-blur-xl";
+const authToggleInactiveClassName =
+    "inline-flex h-6 items-center rounded-full border border-transparent px-3 text-gray-500 transition-colors hover:bg-white/38 hover:text-gray-900";
 
 export default function LoginPage() {
     const router = useRouter();
@@ -24,53 +37,124 @@ export default function LoginPage() {
         setError(null);
 
         try {
+            const { error } = await supabase.auth.signInWithPassword({
+                email,
+                password,
+            });
+
+            if (error) throw error;
+
+            router.push("/assistant");
+        } catch (error: unknown) {
+            setError(
+                error instanceof Error
+                    ? error.message
+                    : "An error occurred during login",
+            );
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const handleGoogleLogin = async () => {
+        setLoading(true);
+        setError(null);
+
+        try {
             const { error } = await supabase.auth.signInWithOAuth({
                 provider: "google",
                 options: {
                     redirectTo: `${window.location.origin}/assistant`,
-                    queryParams: {
-                        hd: "kairosvista.com",
-                    },
+                    queryParams: { hd: "kairosvista.com" },
                 },
             });
 
             if (error) throw error;
-        } catch (error: any) {
-            setError(error.message || "An error occurred during Google login");
+        } catch (error: unknown) {
+            setError(
+                error instanceof Error
+                    ? error.message
+                    : "An error occurred during Google login",
+            );
             setLoading(false);
         }
     };
 
     return (
-        <div className="flex min-h-dvh flex-col bg-slate-50 text-slate-900">
-            <header className="border-b border-slate-800/60 bg-[#0b1123] text-white">
-                <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between px-4 sm:px-6">
-                    <KairosVistaLogo className="text-white" />
-                </div>
-            </header>
-
-            <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 py-10 sm:px-6">
-                <div className="flex min-h-[60vh] flex-col items-center justify-center gap-6 rounded-xl border border-neutral-800 bg-neutral-950 p-6 text-neutral-50">
-                    <div className="w-full max-w-sm rounded-xl border border-neutral-800 bg-neutral-900 p-8 text-center shadow-lg shadow-black/40">
-                        <p className="text-sm font-medium uppercase tracking-[0.16em] text-neutral-400">
-                            Mike
-                        </p>
-                        <h1 className="mt-3 text-2xl font-semibold">
-                            Sign in to continue
-                        </h1>
-                        <p className="mt-2 text-sm text-neutral-300">
-                            Use your KairosVista Google account to access Mike.
-                        </p>
+        <div className="min-h-dvh bg-gray-50/80 flex items-start justify-center px-6 pt-32 md:pt-40 pb-10 relative">
+            <div className="absolute top-4 md:top-8 left-1/2 -translate-x-1/2">
+                <SiteLogo size="lg" asLink />
+            </div>
+            <div className="w-full max-w-md">
+                {/* Login Form */}
+                <div className={`${authGlassCardClassName} mb-4`}>
+                    <div className="flex justify-between items-center mb-6">
+                        <h2 className="text-left text-2xl font-medium font-serif text-gray-950">
+                            Log In
+                        </h2>
+                        <div className={authToggleClassName}>
+                            <span className={authToggleActiveClassName}>
+                                Log in
+                            </span>
+                            <Link
+                                href="/signup"
+                                className={authToggleInactiveClassName}
+                            >
+                                Sign up
+                            </Link>
+                        </div>
+                    </div>
+                    <div className="space-y-4">
                         <Button
                             type="button"
                             disabled={loading}
                             onClick={handleGoogleLogin}
-                            className="mt-6 w-full rounded-md bg-white px-4 py-2 text-sm font-medium text-neutral-900 transition hover:bg-neutral-200"
+                            className="w-full bg-black hover:bg-gray-900 text-white"
                         >
-                            {loading
-                                ? "Redirecting..."
-                                : "Continue with Google"}
+                            Continue with Google
                         </Button>
+                        <div className="flex items-center gap-3">
+                            <div className="h-px flex-1 bg-gray-200" />
+                            <span className="text-xs text-gray-500">or</span>
+                            <div className="h-px flex-1 bg-gray-200" />
+                        </div>
+                    </div>
+                    <form onSubmit={handleLogin} className="mt-4 space-y-4">
+                        <div>
+                            <label
+                                htmlFor="email"
+                                className="block text-sm font-medium text-gray-700 mb-2"
+                            >
+                                Email
+                            </label>
+                            <Input
+                                id="email"
+                                type="email"
+                                value={email}
+                                onChange={(e) => setEmail(e.target.value)}
+                                placeholder="Enter your email"
+                                required
+                                className={`w-full ${authInputClassName}`}
+                            />
+                        </div>
+
+                        <div>
+                            <label
+                                htmlFor="password"
+                                className="block text-sm font-medium text-gray-700 mb-2"
+                            >
+                                Password
+                            </label>
+                            <Input
+                                id="password"
+                                type="password"
+                                value={password}
+                                onChange={(e) => setPassword(e.target.value)}
+                                placeholder="Enter your password"
+                                required
+                                className={`w-full ${authInputClassName}`}
+                            />
+                        </div>
 
                         {error && (
                             <div className="mt-4 rounded border border-red-400/40 bg-red-950/40 p-3 text-sm text-red-200">
@@ -82,7 +166,10 @@ export default function LoginPage() {
                         KairosVista authorized personnel only.
                     </p>
                 </div>
-            </main>
+                <p className="text-center text-xs text-gray-500">
+                    KairosVista authorized personnel only.
+                </p>
+            </div>
         </div>
     );
 }

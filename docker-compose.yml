@@ -3,11 +3,14 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      # Keep the TypeScript development runner in the local image.
+      target: deps
     container_name: mike-backend
     env_file:
       - path: ./backend/.env
         required: false
     environment:
+      - NODE_ENV=development
       - PORT=3001
       - FRONTEND_URL=http://localhost:4000
     ports:
@@ -15,13 +18,17 @@ services:
     volumes:
       - ./backend:/app
       - backend_node_modules:/app/node_modules
-    command: sh -c "npm install && exec npm run dev"
+    command: sh -c "npm install --include=dev && exec npm run dev"
     restart: unless-stopped
 
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      # Development runs Next directly from the bind-mounted source. Building
+      # the production image here would require public Supabase values before
+      # frontend/.env.local is loaded as a runtime env file.
+      target: deps
     container_name: mike-frontend
     env_file:
       - path: ./frontend/.env.local
