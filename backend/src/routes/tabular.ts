@@ -91,6 +91,8 @@ type SourceDocument = {
     folder_id?: string | null;
     current_version_id?: string | null;
     created_at?: string | null;
+    ocr_text?: string | null;
+    ocr_status?: string | null;
 };
 type SupabaseDb = ReturnType<typeof createServerSupabase>;
 
@@ -124,7 +126,7 @@ async function fetchSourceDocuments(
     if (documentIds.length === 0) return [];
     const { data, error } = await db
         .from("documents")
-        .select("id, folder_id, current_version_id, created_at")
+        .select("id, folder_id, current_version_id, created_at, ocr_text, ocr_status")
         .in("id", documentIds);
     if (error) throw new Error(error.message);
     const documents = (data ?? []) as SourceDocument[];
@@ -338,6 +340,12 @@ async function loadGroupedRowContent(
     const parts: string[] = [];
     let singleRawPdf: string | undefined;
     for (const document of documents) {
+        if (document.ocr_status === "done" && document.ocr_text?.trim()) {
+            parts.push(
+                `<source document_id="${document.id}" filename="${document.filename}">\n${document.ocr_text.slice(0, 80_000)}\n</source>`,
+            );
+            continue;
+        }
         const active = await loadActiveVersion(document.id, db);
         if (!active) continue;
         const bytes = await downloadFile(active.storage_path);
@@ -1297,14 +1305,14 @@ tabularRouter.post("/:reviewId/generate", requireAuth, async (req, res) => {
             filteredIds.length > 0
                 ? await db
                       .from("documents")
-                      .select("id, current_version_id")
+                      .select("id, current_version_id, ocr_text, ocr_status")
                       .in("id", filteredIds)
                 : { data: [] as Record<string, unknown>[] };
         docs = data ?? [];
     } else if (review.project_id) {
         const { data } = await db
             .from("documents")
-            .select("id, current_version_id")
+            .select("id, current_version_id, ocr_text, ocr_status")
             .eq("project_id", review.project_id)
             .order("created_at", { ascending: true });
         docs = data ?? [];
@@ -1349,7 +1357,9 @@ tabularRouter.post("/:reviewId/generate", requireAuth, async (req, res) => {
                     typeof doc.storage_path === "string" ? doc.storage_path : "";
                 const fileType =
                     typeof doc.file_type === "string" ? doc.file_type : "";
-                if (storagePath) {
+                if (doc.ocr_status === "done" && typeof doc.ocr_text === "string" && doc.ocr_text.trim()) {
+                    markdown = doc.ocr_text;
+                } else if (storagePath) {
                     const buf = await downloadFile(storagePath);
                     if (buf) {
                         try {

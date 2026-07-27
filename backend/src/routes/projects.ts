@@ -13,6 +13,7 @@ import {
   uploadFile,
   storageKey,
 } from "../lib/storage";
+import { pdfNeedsOcr, scheduleDocumentOcr } from "../lib/ocr";
 import { docxToPdf, convertedPdfKey } from "../lib/convert";
 import { checkProjectAccess } from "../lib/access";
 import { singleFileUpload } from "../lib/upload";
@@ -981,6 +982,7 @@ export async function handleDocumentUpload(
       content.byteOffset + content.byteLength,
     ) as ArrayBuffer;
     const pageCount = suffix === "pdf" ? await countPdfPages(rawBuf) : null;
+    const needsOcr = suffix === "pdf" && await pdfNeedsOcr(content);
 
     // Convert Office files → PDF for display. PDFs are their own rendition.
     let pdfStoragePath: string | null = null;
@@ -1038,6 +1040,16 @@ export async function handleDocumentUpload(
         updated_at: new Date().toISOString(),
       })
       .eq("id", docId);
+
+    if (needsOcr) {
+      await scheduleDocumentOcr({
+        documentId: docId,
+        userId,
+        pdfBuffer: content,
+        language: req.body?.ocr_language,
+        db,
+      });
+    }
 
     const { data: updated } = await db
       .from("documents")

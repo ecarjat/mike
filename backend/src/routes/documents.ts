@@ -30,6 +30,7 @@ import {
   contentTypeForDocumentType,
   shouldConvertToPdf,
 } from "../lib/documentTypes";
+import { pdfNeedsOcr, scheduleDocumentOcr } from "../lib/ocr";
 
 export const documentsRouter = Router();
 const isDev = process.env.NODE_ENV !== "production";
@@ -47,9 +48,18 @@ async function deleteDocumentAndVersionFiles(
     .from("document_versions")
     .select("storage_path, pdf_storage_path")
     .eq("document_id", documentId);
+  const { data: document } = await db
+    .from("documents")
+    .select("ocr_pdf_storage_path")
+    .eq("id", documentId)
+    .maybeSingle();
+  const ocrPdfPath =
+    typeof document?.ocr_pdf_storage_path === "string"
+      ? document.ocr_pdf_storage_path
+      : null;
   await Promise.all(
     (versions ?? []).flatMap((v) =>
-      [v.storage_path, v.pdf_storage_path]
+      [v.storage_path, v.pdf_storage_path, ocrPdfPath]
         .filter((p): p is string => typeof p === "string" && p.length > 0)
         .map((p) => deleteFile(p).catch(() => {})),
     ),
@@ -133,7 +143,7 @@ documentsRouter.get("/:documentId/display", requireAuth, async (req, res) => {
 
   const { data: doc } = await db
     .from("documents")
-    .select("id, user_id, project_id")
+    .select("id, user_id, project_id, current_version_id, ocr_status, ocr_pdf_storage_path")
     .eq("id", documentId)
     .single();
   if (!doc)
@@ -154,9 +164,19 @@ documentsRouter.get("/:documentId/display", requireAuth, async (req, res) => {
     active.source === "assistant_edit",
   );
 
+  const isCurrentOcrPdf =
+    !versionIdParam &&
+    active.id === doc.current_version_id &&
+    doc.ocr_status === "done" &&
+    typeof doc.ocr_pdf_storage_path === "string";
+
+  // OCR output takes precedence for the active scanned PDF, so the PDF
+  // viewer's selectable text matches the canonical OCR supplied to review.
   // For Office files, prefer the per-version PDF rendition if one exists.
   const servePath =
-    isConvertibleOffice && active.pdf_storage_path
+    isCurrentOcrPdf
+      ? doc.ocr_pdf_storage_path
+      : isConvertibleOffice && active.pdf_storage_path
       ? active.pdf_storage_path
       : active.storage_path;
   const raw = await downloadFile(servePath);
@@ -736,6 +756,30 @@ documentsRouter.post(
       return void res
         .status(500)
         .json({ detail: "Failed to update document current version." });
+    }
+
+    if (suffix === "pdf") {
+      const pdfBuffer = Buffer.from(file.buffer);
+      if (await pdfNeedsOcr(pdfBuffer)) {
+        await scheduleDocumentOcr({
+          documentId,
+          userId,
+          pdfBuffer,
+          language: req.body?.ocr_language,
+          db,
+        });
+      } else {
+        await db
+          .from("documents")
+          .update({
+            ocr_status: null,
+            ocr_text: null,
+            ocr_language: null,
+            ocr_pages_done: 0,
+            ocr_pdf_storage_path: null,
+          })
+          .eq("id", documentId);
+      }
     }
 
     res.status(201).json(versionRow);
@@ -1369,6 +1413,7 @@ export async function handleDocumentUpload(
       content.byteOffset + content.byteLength,
     ) as ArrayBuffer;
     const pageCount = suffix === "pdf" ? await countPdfPages(rawBuf) : null;
+    const needsOcr = suffix === "pdf" && await pdfNeedsOcr(content);
 
     // Convert Office files → PDF for display. PDFs are their own rendition.
     let pdfStoragePath: string | null = null;
@@ -1427,6 +1472,16 @@ export async function handleDocumentUpload(
         updated_at: new Date().toISOString(),
       })
       .eq("id", docId);
+
+    if (needsOcr) {
+      await scheduleDocumentOcr({
+        documentId: docId,
+        userId,
+        pdfBuffer: content,
+        language: req.body?.ocr_language,
+        db,
+      });
+    }
 
     const { data: updated } = await db
       .from("documents")

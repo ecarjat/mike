@@ -782,10 +782,12 @@ export async function deleteDocumentVersion(
 export async function uploadProjectDocument(
     projectId: string,
     file: File,
+    ocrLanguage?: string,
 ): Promise<Document> {
     const authHeaders = await getAuthHeader();
     const form = new FormData();
     form.append("file", file);
+    if (ocrLanguage) form.append("ocr_language", ocrLanguage);
     const response = await fetch(
         `${API_BASE}/projects/${projectId}/documents`,
         {
@@ -800,10 +802,12 @@ export async function uploadProjectDocument(
 
 export async function uploadStandaloneDocument(
     file: File,
+    ocrLanguage?: string,
 ): Promise<Document> {
     const authHeaders = await getAuthHeader();
     const form = new FormData();
     form.append("file", file);
+    if (ocrLanguage) form.append("ocr_language", ocrLanguage);
     const response = await fetch(`${API_BASE}/single-documents`, {
         method: "POST",
         headers: { ...authHeaders },
