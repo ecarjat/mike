@@ -3160,6 +3160,7 @@ export function DocTable({
                     setViewingDocVersion(null);
                 }}
                 onLoadVersions={(docId) => loadDocumentVersions(docId)}
+                onRefreshDocument={operations.refreshCollection}
                 onSelectVersion={(versionId, label) =>
                     setViewingDocVersion({ id: versionId, label })
                 }

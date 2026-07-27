@@ -45,6 +45,7 @@ interface DocumentSidePanelProps {
     versionsLoading: boolean;
     onClose: () => void;
     onLoadVersions: (docId: string) => Promise<void> | void;
+    onRefreshDocument?: () => Promise<void> | void;
     onSelectVersion: (versionId: string, label: string) => void;
     onDownloadDocument: (docId: string) => Promise<void> | void;
     onDownloadVersion: (
@@ -82,6 +83,7 @@ export function DocumentSidePanel({
     versionsLoading,
     onClose,
     onLoadVersions,
+    onRefreshDocument,
     onSelectVersion,
     onDownloadVersion,
     onRenameVersion,
@@ -153,6 +155,20 @@ export function DocumentSidePanel({
         setUploadError(null);
         void onLoadVersions(doc.id);
     }, [doc?.id]);
+
+    useEffect(() => {
+        if (
+            !doc ||
+            !onRefreshDocument ||
+            (doc.ocr_status !== "pending" && doc.ocr_status !== "processing")
+        ) {
+            return;
+        }
+        const interval = window.setInterval(() => {
+            void onRefreshDocument();
+        }, 3_000);
+        return () => window.clearInterval(interval);
+    }, [doc?.id, doc?.ocr_status, onRefreshDocument]);
 
     useEffect(() => {
         setEditingName(false);
@@ -259,6 +275,14 @@ export function DocumentSidePanel({
         replaceFileType === "pdf" ? ".pdf" : ".docx,.doc";
     const ownerLabel =
         doc.owner_display_name?.trim() || doc.owner_email?.trim() || "—";
+    const isCurrentVersion =
+        !selectedVersionId ||
+        !currentVersionId ||
+        selectedVersionId === currentVersionId;
+    const ocrStatus =
+        selectedFileTypeKey === "pdf" && isCurrentVersion
+            ? formatOcrStatus(doc.ocr_status, doc.ocr_pages_done)
+            : null;
 
     async function handleSaveName() {
         if (!selectedVersionId) return;
@@ -683,6 +707,9 @@ export function DocumentSidePanel({
                                         : "—"
                                 }
                             />
+                            {ocrStatus && (
+                                <DataRow label="OCR" value={ocrStatus} />
+                            )}
                         </div>
                     </div>
 
@@ -1025,6 +1052,24 @@ function DataRow({ label, value }: { label: string; value: string }) {
             <span className="truncate text-gray-800">{value}</span>
         </div>
     );
+}
+
+function formatOcrStatus(
+    status: Document["ocr_status"],
+    pagesDone: number | null | undefined,
+): string {
+    switch (status) {
+        case "pending":
+            return "Queued";
+        case "processing":
+            return "Processing…";
+        case "done":
+            return pagesDone ? `Ready (${pagesDone} pages)` : "Ready";
+        case "failed":
+            return "Failed — re-upload to retry";
+        default:
+            return "Not required";
+    }
 }
 
 function VersionUploadSkeleton() {

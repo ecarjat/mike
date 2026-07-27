@@ -56,6 +56,9 @@ export interface Document {
   page_count: number | null;
   structure_tree: StructureNode[] | null;
   status: "pending" | "processing" | "ready" | "error";
+  /** OCR state for the active PDF version, when text recognition is required. */
+  ocr_status?: "pending" | "processing" | "done" | "failed" | null;
+  ocr_pages_done?: number | null;
   created_at: string | null;
   updated_at?: string | null;
   /** Version number of the document row pointed to by current_version_id. */
