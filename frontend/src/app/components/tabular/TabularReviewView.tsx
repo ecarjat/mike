@@ -47,6 +47,7 @@ import { PeopleModal } from "../modals/PeopleModal";
 import { OwnerOnlyPopup } from "../popups/OwnerOnlyPopup";
 import { ApiKeyMissingPopup } from "../popups/ApiKeyMissingPopup";
 import { ConfirmPopup } from "../popups/ConfirmPopup";
+import { WarningPopup } from "../popups/WarningPopup";
 import { HeaderActionsMenu } from "../shared/HeaderActionsMenu";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
@@ -128,6 +129,7 @@ export function TRView({ reviewId, projectId }: Props) {
     } | null>(null);
     const [apiKeyModalProvider, setApiKeyModalProvider] =
         useState<ModelProvider | null>(null);
+    const [generationError, setGenerationError] = useState<string | null>(null);
     const actionsRef = useRef<HTMLDivElement>(null);
     const tableRef = useRef<TRTableHandle>(null);
     const router = useRouter();
@@ -317,7 +319,12 @@ export function TRView({ reviewId, projectId }: Props) {
 
         // If columns changed since last save, update the review first
         if (columns.length === 0) return;
+        if (apiKeys && !isModelAvailable(tabularModel, apiKeys)) {
+            setApiKeyModalProvider(getModelProvider(tabularModel));
+            return;
+        }
 
+        setGenerationError(null);
         setGenerating(true);
 
         try {
@@ -413,6 +420,11 @@ export function TRView({ reviewId, projectId }: Props) {
             }
         } catch (err) {
             console.error("Generation failed", err);
+            setGenerationError(
+                err instanceof Error
+                    ? err.message
+                    : "Could not run the tabular review.",
+            );
         } finally {
             setGenerating(false);
         }
@@ -1280,6 +1292,13 @@ export function TRView({ reviewId, projectId }: Props) {
                 open={apiKeyModalProvider !== null}
                 provider={apiKeyModalProvider}
                 onClose={() => setApiKeyModalProvider(null)}
+            />
+
+            <WarningPopup
+                open={generationError !== null}
+                title="Tabular review could not run"
+                message={generationError ?? undefined}
+                onClose={() => setGenerationError(null)}
             />
         </div>
     );

@@ -1294,7 +1294,12 @@ tabularRouter.post("/:reviewId/generate", requireAuth, async (req, res) => {
     for (const cell of cells ?? [])
         cellMap.set(`${cell.document_id}:${cell.column_index}`, cell);
 
-    const docIds = [...new Set((cells ?? []).map((c) => c.document_id))];
+    const configuredDocIds = Array.isArray(review.document_ids)
+        ? distinctStrings(review.document_ids)
+        : [];
+    const docIds = configuredDocIds.length
+        ? configuredDocIds
+        : distinctStrings((cells ?? []).map((cell) => cell.document_id));
     const allowedDocIds = new Set(
         await filterAccessibleDocumentIds(docIds, userId, userEmail, db),
     );
@@ -1316,6 +1321,11 @@ tabularRouter.post("/:reviewId/generate", requireAuth, async (req, res) => {
             .eq("project_id", review.project_id)
             .order("created_at", { ascending: true });
         docs = data ?? [];
+    }
+    if (docs.length === 0) {
+        return void res.status(400).json({
+            detail: "No accessible documents are configured for this review",
+        });
     }
     await attachActiveVersionPaths(
         db,
